@@ -10,6 +10,7 @@ IT-Grundlagen für Clients und Hardware. Alles auf Deutsch. Jeder Kurs liegt in 
 | [windows-11-client-administration](windows-11-client-administration/) | Übungsreihe | Windows 11 im Hyper-V-Labor mit Domäne, 12 Module (Entwurf, nicht auf Windows ausgeführt) |
 | [betriebssystem-rollout](betriebssystem-rollout/) | Übungsreihe | Betriebssystem-Rollout mit Windows PE, DISM, WDS und Configuration Manager im Hyper-V-Labor, 14 Module (Entwurf, nicht auf Windows ausgeführt) |
 | [pc-hardware-und-fehlersuche](pc-hardware-und-fehlersuche/) | Übungsreihe | PC-Hardware, Firmware, Massenspeicher, Fehlersuche und Datensicherung im Hyper-V-Labor, 8 Module (Entwurf, nicht auf Windows ausgeführt) |
+| [betriebssysteme](betriebssysteme/) | Übungsreihe | Betriebssysteme (Windows und Linux): 12 Module, 79,5 Stunden; im Cloud-Container unter Linux ausgeführt, nicht unter Windows |
 
 ## Lizenz
 
