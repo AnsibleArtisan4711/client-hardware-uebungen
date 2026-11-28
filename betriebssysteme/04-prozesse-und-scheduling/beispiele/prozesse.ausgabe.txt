@@ -1,0 +1,80 @@
+
+## 1. Prozessmodell und Lebenszyklus: fork, exec, Zustände
+$ python3 leben.py
+Eltern: PID 14793 hat Kind 14794 erzeugt; Kind ruft exec auf (gleiche PID, neues Programm)
+Kind  : PID 14794, Elternprozess 14793
+Programm des Kindes jetzt: sleep | Zustand: S
+Eltern: Kind beendet und mit wait() abgeholt
+--- Zustände nacheinander erzeugen und aus /proc lesen
+Prozess schläft (sleep):      S (sleeping)
+nach kill -STOP:              T (stopped)
+nach kill -CONT:              S (sleeping)
+Kind beendet, Eltern ruft wait() nicht auf: Z (zombie)
+
+## 2. Threads: ein Prozess, mehrere Ausführungsstränge mit gemeinsamem Speicher
+  Thread 0: PID 14817, TID 14818, gemeinsame Variable jetzt 1
+  Thread 1: PID 14817, TID 14819, gemeinsame Variable jetzt 2
+  Thread 2: PID 14817, TID 14820, gemeinsame Variable jetzt 3
+Name:	threads Threads:	4 
+  PID   LWP NLWP STAT COMMAND
+14817 14817    4 Sl   threads
+14817 14818    4 Sl   threads
+14817 14819    4 Sl   threads
+14817 14820    4 Sl   threads
+Hauptthread: gemeinsame Variable = 3 (alle Threads schrieben in denselben Speicher)
+
+## 3. Scheduling: zwei rechenintensive Prozesse auf EINER CPU, nice 0 gegen nice 10 (4 Sekunden)
+CPU-Zeit nice  0: 359 Ticks, nice 10: 39 Ticks; Anteil nice 0: 90 %
+voluntary_ctxt_switches: 2; nonvoluntary_ctxt_switches: 107; (nice 0)
+voluntary_ctxt_switches: 3; nonvoluntary_ctxt_switches: 98; (nice 10)
+$ echo "Scheduling-Richtlinie dieser Shell: $(chrt -p $$ | head -1 | sed 's/.*: //'); Priorität-Bereiche SCHED_OTHER/FIFO: $(chrt -m | sed -n '1p;2p' | tr '\n' ' ')"
+Scheduling-Richtlinie dieser Shell: SCHED_OTHER; Priorität-Bereiche SCHED_OTHER/FIFO: SCHED_OTHER min/max priority	: 0/0 SCHED_FIFO min/max priority	: 1/99 
+
+## 4. Kontextwechsel messen: Pipe-Ping-Pong auf derselben CPU gegen zwei CPUs
+CPU 0 <-> CPU 0: 1.9 us pro Hin-und-zurueck (jeweils zwei Kontextwechsel/Aufweckungen)
+CPU 0 <-> CPU 1: 22.3 us pro Hin-und-zurueck (jeweils zwei Kontextwechsel/Aufweckungen)
+Lesart: Auf derselben CPU schaltet der Kernel bei jedem Schritt direkt zwischen den beiden Prozessen um (zwei Wechsel pro Hin-und-zurueck, hier etwa 1 us je Wechsel einschließlich der Systemaufrufe). Über zwei CPUs muss der schlafende Partner per Interprozessor-Interrupt geweckt werden; das ist in einer virtuellen Maschine deutlich teurer. Die Zahlen schwanken je Lauf und Hardware.
+
+## 5. Synchronisation: Race Condition, Mutex, Deadlock
+ohne Schutz: erwartet 4000000, erhalten 2411903 (verlorene Zählungen: 1588097)
+mit Mutex:   erwartet 4000000, erhalten 4000000
+Deadlock-Versuch (Sperren in entgegengesetzter Reihenfolge):
+  Thread 1 hält A und wartet seit 1 s auf B: Verklemmung (Deadlock)
+Abhilfe: Sperren immer in derselben Reihenfolge anfordern (A vor B) oder mit Zeitgrenze arbeiten.
+
+## 6. Prozesswerkzeuge unter Linux: ps, top, nice/renice, kill
+$ ps -o pid,ni,pcpu,stat,comm --sort=-pcpu -p 14874,14875
+  PID  NI %CPU STAT COMMAND
+14874   0 98.0 R    hog
+14875   5 94.1 RN   hog
+$ renice -n 15 -p 14875 | sed 's/^/  /'
+  14875 (process ID) old priority 5, new priority 15
+$ top -b -n1 -p 14874,14875 | sed -n '7,10p' | cut -c1-80
+  PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+14874 root      20   0    2592   1240   1116 R 100.0   0.0   0:01.23 hog
+14875 root      35  15    2592   1236   1116 R 100.0   0.0   0:01.18 hog
+$ kill -TERM 14874; sleep 0.3; ps -o pid,stat,comm -p 14874 | tail -n +2 | sed 's/^/Zustand nach TERM: /'; echo "(leer = Prozess beendet)"
+(leer = Prozess beendet)
+$ for s in HUP INT KILL TERM CONT STOP; do echo -n "$s=$(kill -l $s) "; done; echo
+HUP=1 INT=2 KILL=9 TERM=15 CONT=18 STOP=19 
+
+## 7. Prozesswerkzeuge unter Windows (nicht ausgeführt)
+Task-Manager (Strg+Umschalt+Esc): Prozesse, Leistung, Details (Priorität ändern per Rechtsklick), Dienste.
+Ressourcenmonitor (resmon): CPU, Arbeitsspeicher, Datenträger, Netzwerk je Prozess.
+Process Explorer (Sysinternals): Prozessbaum, Handles und DLLs, Threads.
+PowerShell (nicht ausgeführt): Get-Process | Sort-Object CPU -Descending | Select-Object -First 5
+Prioritätsklassen (Fachwissen): Idle, BelowNormal, Normal, AboveNormal, High, RealTime; Änderung: (Get-Process -Id <PID>).PriorityClass = 'BelowNormal'
+
+## 8. Fehlerbilder: Busy Loop, Blockade, Zombie, angehalten (Klassifikation aus /proc)
+Fehlerbild       PID    ZUSTAND  CPU%   WCHAN
+Busy-Loop        14900  R        99.4   -
+Blockiert-lesen  14904  S        0.0    anon_pipe_read
+Angehalten       14908  T        0.0    do_signal_stop
+Zombie           14911  Z        0.0    -
+--- Wohin schaut der blockierte Prozess? (strace -p für 1 Sekunde)
+$ timeout 1 strace -p 14904 2>&1 | head -3
+strace: Process 14904 attached
+read(0, strace: Process 14904 detached
+ <detached ...>
+--- Gegenmaßnahmen: Busy-Loop mit SIGTERM beenden; Angehaltenen mit SIGCONT fortsetzen; Zombie verschwindet erst, wenn der Elternprozess wait() aufruft oder endet
+Prozessliste nach dem Aufräumen: 0 hog-Prozesse übrig

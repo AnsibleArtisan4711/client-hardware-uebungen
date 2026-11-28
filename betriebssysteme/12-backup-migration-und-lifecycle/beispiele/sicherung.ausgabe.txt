@@ -1,0 +1,82 @@
+
+## 1. Voll- und inkrementelle Sicherung mit tar
+$ tar --listed-incremental=snap.snar -czf voll.tgz -C quelle . && tar -tzf voll.tgz | grep -c -v '/$' | sed 's/^/Dateien in der Vollsicherung: /'
+Dateien in der Vollsicherung: 21
+$ tar --listed-incremental=snap.snar -czf inkr1.tgz -C quelle . && tar -tzf inkr1.tgz | grep -v '/$' | sort
+./docs/d21.txt
+./docs/d3.txt
+Die inkrementelle Sicherung enthaelt nur Neues und Geaendertes (d3, d21); die Loeschung von d5 steht im Verzeichnisverzeichnis und wird beim Wiederherstellen nachgezogen.
+$ tar --listed-incremental=/dev/null -xzf voll.tgz -C wieder && tar --listed-incremental=/dev/null -xzf inkr1.tgz -C wieder && ls wieder/docs | wc -l | sed 's/^/Dateien in docs nach Wiederherstellung: /'; test -e wieder/docs/d5.txt && echo 'd5 vorhanden' || echo 'd5 geloescht wie im Original'
+Dateien in docs nach Wiederherstellung: 20
+d5 geloescht wie im Original
+$ diff -r quelle wieder && echo 'Wiederherstellung identisch zur Quelle'
+Wiederherstellung identisch zur Quelle
+
+## 2. rsync-Schnappschuesse mit Hardlinks (--link-dest)
+$ du -sm snap/t1 snap/t2 snap | sed 's/^/MB: /'
+MB: 2	snap/t1
+MB: 1	snap/t2
+MB: 1	snap
+$ stat -c '%i %h %n' snap/t1/bilder/foto1.bin snap/t2/bilder/foto1.bin snap/t1/docs/d3.txt snap/t2/docs/d3.txt
+2139733 2 snap/t1/bilder/foto1.bin
+2139733 2 snap/t2/bilder/foto1.bin
+2139750 1 snap/t1/docs/d3.txt
+2139759 1 snap/t2/docs/d3.txt
+Gleiche Inode-Nummer und Linkzaehler 2: das unveraenderte Foto liegt nur einmal auf der Platte; geaenderte Dateien (d3) sind getrennte Kopien. Jeder Schnappschuss wirkt wie eine Vollsicherung. Hardlinks schuetzen nicht vor Plattenausfall; die Sicherung muss auf anderen Datentraeger/Ort.
+
+## 3. Konsistente Datenbanksicherung: Dateikopie gegen Online-Backup
+$ sqlite3 online.sqlite 'PRAGMA integrity_check; select count(*) from t;' | tr '\n' ' '; echo
+ok 20051 
+$ sqlite3 kopie.sqlite 'select count(*) from t;' 2>&1 | head -1
+20000
+Die reine Dateikopie unter Last ignoriert den WAL-Teil (db.sqlite-wal): sie zeigt einen aelteren Stand oder ist inkonsistent. Das Online-Backup (.backup) liefert einen in sich stimmigen Stand. Entsprechend nutzt man unter Windows VSS-faehige Sicherung, bei Datenbanken deren eigenes Werkzeug.
+
+## 4. Restore-Test: Sicherung ohne Wiederherstellung ist keine Sicherung
+$ (cd quelle && sha256sum -c ../manifest.sha256 2>&1 | grep -v ': OK')
+sha256sum: ./docs/d1.txt: No such file or directory
+./docs/d1.txt: FAILED open or read
+./docs/d2.txt: FAILED
+sha256sum: WARNING: 1 listed file could not be read
+sha256sum: WARNING: 1 computed checksum did NOT match
+$ tar -xzf test.tgz -C quelle && (cd quelle && sha256sum -c ../manifest.sha256 | grep -vc ': OK' | sed 's/^/Abweichungen nach Restore: /')
+Abweichungen nach Restore: 0
+$ gzip -t defekt.tgz; echo defekt.tgz exit=$?; gzip -t test.tgz && echo 'test.tgz: Archiv in Ordnung'
+
+gzip: defekt.tgz: unexpected end of file
+defekt.tgz exit=1
+test.tgz: Archiv in Ordnung
+
+## 5. RPO und RTO rechnen und die Wiederherstellungszeit messen
+gemessene Wiederherstellungsrate (lokal): 1137 MB/s
+Modell: 500 GB ueber 110 MB/s = 1.3 h (nur Datenuebertragung, ohne Installation, Pruefung, Abstimmung)
+RPO = hoechster tolerierter Datenverlust = Sicherungsabstand: nachts 1x taeglich -> bis 24 h; stuendlich -> bis 1 h
+RTO = tolerierte Ausfallzeit; Messwert + Aufbau + Pruefung muss darunter liegen
+
+## 6. Migration: Daten verschieben, abgleichen, Rueckweg offen halten
+$ rsync -aHAX alt/ neu/ && echo 'rsync -aHAX fertig'
+rsync -aHAX fertig
+$ getfacl -p alt/home/anna/profil.txt | grep -E 'user:nobody'; getfacl -p neu/home/anna/profil.txt | grep -E 'user:nobody'
+user:nobody:r--
+user:nobody:r--
+$ stat -c '%i %h %n' neu/daten/projekt.dat neu/daten/projekt.hart
+2139782 2 neu/daten/projekt.dat
+2139782 2 neu/daten/projekt.hart
+$ diff -r alt neu && echo 'Inhalt identisch'
+Inhalt identisch
+$ rsync -aHAXn --delete --itemize-changes alt/ neu/ | wc -l | sed 's/^/Unterschiede im Trockenlauf: /'
+Unterschiede im Trockenlauf: 0
+Ohne -A -X gehen ACLs und erweiterte Attribute verloren, ohne -H werden Hardlinks zu zwei getrennten Dateien. Das alte System bleibt bis zur Abnahme unveraendert (Rueckweg); Cutover erst nach Abgleich, danach nur lesend aufbewahren.
+$ getfacl -p neu_ohne/home/anna/profil.txt | grep -c 'user:nobody' | sed 's/^/ACL-Eintraege ohne -A: /'
+ACL-Eintraege ohne -A: 0
+
+## 7. Lifecycle: Stand des eigenen Systems und Methode
+$ grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
+PRETTY_NAME="Ubuntu 24.04.5 LTS"
+VERSION_ID="24.04"
+$ dpkg-query -W -f='${Status}\n' | grep -c 'install ok installed' | sed 's/^/installierte Pakete: /'
+installierte Pakete: 1651
+$ apt list --upgradable 2>/dev/null | tail -n +2 | wc -l | sed 's/^/ausstehende Updates im Container: /'
+ausstehende Updates im Container: 40
+Lifecycle-Methode (Fachwissen): Bestand erfassen (Version, Rolle, Verantwortlicher), Herstellersupport-Ende je Version aus der offiziellen Lifecycle-Seite entnehmen und mit Datum notieren (Fristen aendern sich; hier bewusst keine Daten), Risiko und Migrationsfenster planen, Alternativen: In-Place-Upgrade (schnell, Altlasten bleiben), Neuinstallation mit Datenmigration (sauber, mehr Aufwand), Ersatz durch Container/Dienst.
+Windows-Gegenstuecke (nicht ausgefuehrt): Windows-Sicherung/wbadmin, Schattenkopien (VSS), robocopy /MIR /COPYALL /R:1 /W:1, USMT oder OneDrive-Ordnerumleitung fuer Profile, Wiederherstellungspunkte, Windows RE (Starthilfe, Eingabeaufforderung), Systemabbild.
+Nach der Migration: Abnahmeliste (Dienste laufen, Rechte geprueft, Monitoring und Backup auf dem neuen System aktiv, Altsystem zeitlich begrenzt aufbewahrt, dann sicher ausser Betrieb genommen und Datentraeger bereinigt).

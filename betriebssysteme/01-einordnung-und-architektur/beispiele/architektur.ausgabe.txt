@@ -1,0 +1,91 @@
+
+## 1. Das System stellt sich vor (Betriebssystemfamilie, Kernel, Hardware)
+$ uname -srm
+Linux 6.18.44-fc-v880 x86_64
+$ grep -E '^(PRETTY_NAME|ID)=' /etc/os-release
+PRETTY_NAME="Ubuntu 24.04.5 LTS"
+ID=ubuntu
+$ echo "CPUs: $(nproc), RAM: $(awk '/MemTotal/ {printf "%d MiB", $2/1024}' /proc/meminfo)"
+CPUs: 2, RAM: 8023 MiB
+
+## 2. Kernel und User-Space: ein Programm greift auf eine Kerneladresse zu
+Lese Adresse 0xffff800000000000 ...
+bash: line 1: <PID> Segmentation fault      ./kern
+Ende-Status: 139 (128 + Signal; 139 = SIGSEGV)
+
+## 3. Systemaufrufe sichtbar machen: was ruft 'cat' beim Kernel auf?
+$ strace -f -e trace=openat,read,write,close cat datei.txt 2>&1 >/dev/null | grep -E 'datei.txt|hallo-os' | cut -c1-110
+openat(AT_FDCWD, "datei.txt", O_RDONLY) = 3
+read(3, "hallo-os\n", 131072)           = 9
+write(1, "hallo-os\n", 9)               = 9
+
+## 4. Zusammenfassung: wie viele Systemaufrufe braucht 'ls /'?
+$ strace -c -f ls / 2>&1 >/dev/null | head -8
+% time     seconds  usecs/call     calls    errors syscall
+------ ----------- ----------- --------- --------- ----------------
+  0.00    0.000000           0         5           read
+  0.00    0.000000           0         1           write
+  0.00    0.000000           0         8           close
+  0.00    0.000000           0         7           fstat
+  0.00    0.000000           0        17           mmap
+  0.00    0.000000           0         5           mprotect
+
+## 5. Systemaufruf-Nummern (x86-64) und die Windows-Entsprechung (Fachwissen)
+$ grep -E '#define __NR_(read|write|open|close|getpid|fork|execve|exit) ' /usr/include/x86_64-linux-gnu/asm/unistd_64.h
+#define __NR_read 0
+#define __NR_write 1
+#define __NR_open 2
+#define __NR_close 3
+#define __NR_getpid 39
+#define __NR_fork 57
+#define __NR_execve 59
+#define __NR_exit 60
+Windows (Fachwissen, nicht ausgeführt): CreateFile ~ open, ReadFile ~ read, WriteFile ~ write, CloseHandle ~ close, CreateProcess ~ fork+execve; Zugang über ntdll.dll, die Nummern ändern sich zwischen Versionen.
+
+## 6. Kosten: Funktionsaufruf, Systemaufruf, Nachrichtenaustausch zwischen zwei Prozessen (Pipe)
+Funktionsaufruf:              0.5 ns
+Systemaufruf (getppid):      63.1 ns
+Pipe hin und zurueck:     23964.3 ns
+Verhaeltnis Systemaufruf/Funktion: 131, Pipe/Systemaufruf: 380
+Lesart: Wer einen Treiber als eigenen Prozess (Microkernel-Idee) statt als Kernelcode (monolithisch) betreibt, ersetzt Funktionsaufrufe durch Nachrichten; die Messung zeigt die Größenordnung dieser Kosten. Die Zahlen schwanken je Lauf und Hardware.
+$ echo "Einträge unter /sys/module (eingebaute und geladene Kernelteile): $(ls /sys/module | wc -l); ladbare Module: $([ -e /proc/modules ] && wc -l < /proc/modules || echo 'nicht unterstützt (Kernel ohne /proc/modules)')"
+Einträge unter /sys/module (eingebaute und geladene Kernelteile): 78; ladbare Module: nicht unterstützt (Kernel ohne /proc/modules)
+
+## 7. Shell, GUI und Dienste: interaktiv oder nicht interaktiv, mit oder ohne Terminal
+$ bash -c 'echo "nicht interaktiv: Flags=[$-]"; [ -t 0 ] && echo "stdin ist ein Terminal" || echo "stdin ist kein Terminal"'
+nicht interaktiv: Flags=[hBc]
+stdin ist kein Terminal
+$ bash -i -c 'echo "interaktiv: Flags=[$-]"' 2>/dev/null
+interaktiv: Flags=[hiBHc]
+$ script -qec 'ps -o tty=,comm= -p $$' /dev/null | tr -d '\r'
+pts/0    ps
+$ ps -o tty=,stat=,comm= -p <PID des abgekoppelten Prozesses>
+?        Ss   sleep
+
+## 8. Mehrbenutzer und Mehrtasking: zwei Konten, getrennte Prozesse
+$ ps -o pid=,uid=,comm= -C sleep | sort -k2
+13142  2001 sleep
+13143  2002 sleep
+$ setpriv --reuid=2002 --regid=2002 --clear-groups kill -9 13142; echo "Ende-Status: $?"
+kill: (13142): Operation not permitted
+Ende-Status: 1
+$ kill -9 13142; echo "Ende-Status als root: $?"
+Ende-Status als root: 0
+
+## 9. Virtualisierung auf OS-Ebene: neue Namensräume (Container-Prinzip), gleicher Kernel
+$ unshare --pid --fork --mount-proc --uts bash -c 'hostname lab-gast; echo "im Namensraum: Hostname=$(hostname), PIDs sichtbar: $(ps -e --no-headers | wc -l), PID der Shell: $$"'
+im Namensraum: Hostname=lab-gast, PIDs sichtbar: 4, PID der Shell: 1
+$ echo "auf dem Host:    Hostname=$(hostname), PIDs sichtbar: $(ps -e --no-headers | wc -l)"
+auf dem Host:    Hostname=vm, PIDs sichtbar: 74
+$ echo "Kernel im Namensraum und auf dem Host: $(unshare --uts uname -r) und $(uname -r)"
+Kernel im Namensraum und auf dem Host: 6.18.44-fc-v880 und 6.18.44-fc-v880
+$ ls -l /proc/self/ns | awk 'NR>1 {print $9, $10, $11}' | head -8
+cgroup -> cgroup:[4026531835]
+ipc -> ipc:[4026531839]
+mnt -> mnt:[4026531832]
+net -> net:[4026531833]
+pid -> pid:[4026531836]
+pid_for_children -> pid:[4026531836]
+time -> time:[4026531834]
+time_for_children -> time:[4026531834]
+Ein Container ist ein Prozess mit eigenen Namensräumen und Ressourcengrenzen (cgroups) auf dem Kernel des Hosts. Eine VM hat einen eigenen Kernel (siehe Modul 2, Schritt 7).

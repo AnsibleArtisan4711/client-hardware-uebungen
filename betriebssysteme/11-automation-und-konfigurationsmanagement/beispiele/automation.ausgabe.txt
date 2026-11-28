@@ -1,0 +1,115 @@
+
+## 1. Robustes Skript: ohne und mit Schutzschaltern
+$ ./fragil.sh; echo exit=$?
+./fragil.sh: line 2: cd: /gibt/es/nicht: No such file or directory
+loesche Arbeitsdaten in /tmp/os01
+exit=0
+$ ./robust.sh; echo exit=$?
+./robust.sh: line 5: cd: /gibt/es/nicht: No such file or directory
+aufgeraeumt (trap EXIT, Status 1)
+exit=1
+$ bash -c 'false | true; echo ohne pipefail: $?'; bash -c 'set -o pipefail; false | true; echo mit pipefail: $?'
+ohne pipefail: 0
+mit pipefail: 1
+$ bash -c 'set -u; echo $UNGESETZT' 2>&1; true
+bash: line 1: UNGESETZT: unbound variable
+$ bash -n fragil.sh && echo 'Syntaxpruefung bash -n: ok'
+Syntaxpruefung bash -n: ok
+$ shellcheck fragil.sh | head -8; shellcheck --version | sed -n 2p
+
+In fragil.sh line 2:
+cd /gibt/es/nicht
+^---------------^ SC2164 (warning): Use 'cd ... || exit' or 'cd ... || return' in case cd fails.
+
+Did you mean: 
+cd /gibt/es/nicht || exit
+
+version: 0.9.0
+
+## 2. Idempotenz: zweimal ausfuehren, gleiches Ergebnis
+$ wc -l < a.conf | sed 's/^/ohne Idempotenz nach 3 Laeufen: Zeilen = /'; wc -l < b.conf | sed 's/^/mit Idempotenz nach 3 Laeufen: Zeilen = /'
+ohne Idempotenz nach 3 Laeufen: Zeilen = 3
+mit Idempotenz nach 3 Laeufen: Zeilen = 1
+
+## 3. Zeitplan: cron und systemd-Kalenderausdruecke
+$ systemd-analyze calendar 'Mon..Fri *-*-* 02:30:00' 2>&1 | grep -E 'Normalized|Next elapse' | sed 's/^ *//'
+Normalized form: Mon..Fri *-*-* 02:30:00
+Next elapse: Mon 2026-11-30 02:30:00 CET
+$ systemd-analyze calendar 'weekly' 2>&1 | grep -E 'Normalized' | sed 's/^ *//'
+Normalized form: Mon *-*-* 00:00:00
+$ systemd-analyze calendar '*-*-31 10:00' --iterations=3 2>&1 | grep -E 'Next|Iter' | sed 's/^ *//'
+Next elapse: Thu 2026-12-31 10:00:00 CET
+Iteration #2: Sun 2027-01-31 10:00:00 CET
+Iteration #3: Wed 2027-03-31 10:00:00 CEST
+$ cat cron.txt
+30 2 * * 1-5 /usr/local/bin/backup.sh >> /var/log/backup.log 2>&1
+cron-Felder: Minute Stunde Tag-im-Monat Monat Wochentag; hier werktags 02:30. Fallen: cron hat eine minimale Umgebung (PATH), meldet Fehler nur per Mail oder Log, kennt keine Abhaengigkeit zwischen Jobs.
+Job startet (PID 22739)
+$ ./lock.sh lock.file; echo exit=$?
+Job laeuft bereits, Abbruch
+exit=1
+Job fertig
+
+## 4. Konfigurationsmanagement mit Ansible (lokal, Check-Modus)
+$ ansible-playbook playbook.yml --syntax-check 2>&1 | tail -1
+playbook: playbook.yml
+$ ansible-playbook playbook.yml --check --diff 2>&1 | grep -E 'TASK|changed|ok=|^\+|^-' | sed 's#/tmp/os01#WORK#g'
+TASK [Verzeichnis anlegen] *****************************************************
+--- before
++++ after
+-    "state": "absent"
++    "state": "directory"
+changed: [localhost]
+TASK [SSH-Haertung als Zeile setzen] *******************************************
+--- before: WORK/zielsystem/sshd_config (content)
++++ after: WORK/zielsystem/sshd_config (content)
++PermitRootLogin no
+changed: [localhost]
+localhost                  : ok=2    changed=2    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+$ ansible-playbook playbook.yml 2>&1 | grep -E 'PLAY RECAP|localhost'
+changed: [localhost]
+changed: [localhost]
+PLAY RECAP *********************************************************************
+localhost                  : ok=2    changed=2    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+$ ansible-playbook playbook.yml 2>&1 | grep -E 'PLAY RECAP|localhost'
+ok: [localhost]
+ok: [localhost]
+PLAY RECAP *********************************************************************
+localhost                  : ok=2    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+Zweiter Lauf: changed=0, das System ist schon im Sollzustand (Idempotenz). Der Check-Modus zeigt vorab, was sich aendern wuerde.
+--- Drift: jemand hat die Datei von Hand zurueckgesetzt
+$ ansible-playbook playbook.yml --check 2>&1 | grep -E 'localhost'
+ok: [localhost]
+changed: [localhost]
+localhost                  : ok=2    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+$ ansible-playbook playbook.yml 2>&1 | grep -E 'localhost'; cat zielsystem/sshd_config
+ok: [localhost]
+changed: [localhost]
+localhost                  : ok=2    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+PermitRootLogin no
+
+## 5. Git als Aenderungsverlauf und Rollback
+$ git log --oneline
+4d71a7e Passwort-Anmeldung erlaubt (Fehler)
+c8d5b05 Basis: Root-Login aus
+$ git diff HEAD~1 HEAD --stat | tail -1
+ 1 file changed, 1 insertion(+)
+$ git revert --no-edit HEAD >/dev/null && git log --oneline && cat sshd_config
+d28da61 Revert "Passwort-Anmeldung erlaubt (Fehler)"
+4d71a7e Passwort-Anmeldung erlaubt (Fehler)
+c8d5b05 Basis: Root-Login aus
+PermitRootLogin no
+Revert erzeugt eine neue Aenderung statt den Verlauf umzuschreiben; Konfiguration im Repository bedeutet: wer, wann, warum ist nachvollziehbar, und jede Aenderung ist umkehrbar.
+
+## 6. Geheimnisse im Skript finden (einfache Suche)
+$ grep -nEi '(password|passwd|secret|token|api_?key)[A-Za-z_]*=["'\'']?[^"'\''[:space:]\$]{6,}' deploy.sh | sed -E 's/=(["'\''])?.{4}.*/=\1****/'
+2:API_KEY="****
+4:DB_PASSWORD='****
+Gefundene Stellen werden ersetzt durch Umgebungsvariablen oder einen Secret-Speicher; bereits eingecheckte Werte gelten als kompromittiert und werden rotiert, ein spaeteres Loeschen im Verlauf genuegt nicht.
+
+## 7. PowerShell und DSC (nicht ausgefuehrt)
+PowerShell-Gegenstuecke (Fachwissen, in diesem Lauf nicht ausgefuehrt; PowerShell ist im Container nicht installiert):
+  Set-StrictMode -Version Latest ; $ErrorActionPreference = 'Stop'   # entspricht set -eu
+  try { ... } catch { ... } finally { ... }                           # entspricht trap
+  Register-ScheduledTask / Get-ScheduledTask                          # entspricht cron/systemd-Timer
+  Desired State Configuration (DSC), Intune oder Gruppenrichtlinien beschreiben den Sollzustand deklarativ; Ansible kann Windows-Hosts per WinRM verwalten.

@@ -1,0 +1,114 @@
+
+## 1. Hardware, die das Betriebssystem sieht (Gast in einer virtuellen Maschine)
+$ lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Hypervisor vendor|Virtualization type)' | sed 's/  */ /g'
+Architecture: x86_64
+CPU(s): 2
+Model name: Intel(R) Xeon(R) Processor @ 2.10GHz
+Hypervisor vendor: KVM
+Virtualization type: full
+$ lsblk -d -o NAME,SIZE,TYPE,ROTA 2>&1 | head -5
+NAME    SIZE TYPE ROTA
+zram0     0B disk    0
+vda     256G disk    1
+vdb     9.5M disk    1
+vdc   418.9M disk    1
+$ echo "Bussysteme im Kernel: $(ls /sys/bus | tr '\n' ' ')"
+Bussysteme im Kernel: acpi clockevents clocksource container cpu dax event_source faux hid mei memory memory_tiering nd node pci platform pnp serial serial-base virtio workqueue 
+Schnittstellen (Fachwissen, Nennwerte, nicht gemessen): SATA III 6 Gbit/s; NVMe über PCIe (je nach Generation und Lanes ein Vielfaches davon); USB je nach Version von 480 Mbit/s bis 10 Gbit/s und mehr.
+
+## 2. BIOS: ein eigener Bootsektor (512 Byte, Signatur 55 AA) und eine leere Platte
+$ python3 -c "d=open('boot.img','rb').read(); print('Größe', len(d), 'Byte; letzte zwei Byte:', d[510:512].hex(), '(Little-Endian-Wort 0xAA55)')"
+Größe 512 Byte; letzte zwei Byte: 55aa (Little-Endian-Wort 0xAA55)
+--- Start mit boot.img als erstem Laufwerk (SeaBIOS)
+SeaBIOS (version 1.16.3-debian-1.16.3-2)
+Booting from Floppy...
+Bootsektor wurde vom BIOS geladen und laeuft (Adresse 0x7C00).
+--- Start mit leer.img als erstem Laufwerk (SeaBIOS)
+SeaBIOS (version 1.16.3-debian-1.16.3-2)
+Booting from Floppy...
+Boot failed: not a bootable disk
+Booting from DVD/CD...
+Boot failed: Could not read from CDROM (code 0003)
+
+## 3. Kernel besorgen und Mini-Betriebssystem bauen (Initramfs mit BusyBox-Init)
+Kernel-Datei: vmlinuz-6.8.0-151-generic (15M)
+initrd.gz: 1.1M, enthält BusyBox (busybox) als PID 1 mit /etc/inittab, zwei Modi (normal, rescue) und einen Benutzer lab
+
+## 4. UEFI: GPT-Platte mit EFI-Systempartition (ESP), GRUB und Kernel
+$ sgdisk -p disk.img | tail -3
+
+Number  Start (sector)    End (sector)  Size       Code  Name
+   1            2048          206847   100.0 MiB   EF00  ESP
+$ mdir -i disk.img@@1048576 -/ -b :: | sort
+::/EFI/
+::/EFI/BOOT/
+::/EFI/BOOT/BOOTX64.EFI
+::/initrd.gz
+::/vmlinuz
+--- grub.cfg (Menü und Startparameter)
+serial --unit=0 --speed=115200
+terminal_input serial
+terminal_output serial
+set timeout=2
+insmod part_gpt
+insmod fat
+search --no-floppy --file --set=esp /vmlinuz
+menuentry 'Lab normal' {
+  linux ($esp)/vmlinuz console=ttyS0 quiet loglevel=3 lab.mode=normal
+  initrd ($esp)/initrd.gz
+}
+menuentry 'Lab rescue' {
+  linux ($esp)/vmlinuz console=ttyS0 quiet loglevel=3 lab.mode=rescue
+  initrd ($esp)/initrd.gz
+}
+
+## 5. Startkette im Protokoll: Firmware, Bootloader, Kernel, Init, Anmeldung
+BdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x3,0x0)
+BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x3,0x0)
+GNU GRUB  version 2.12
+      before booting or `c' for a command-line.                            Menüeintrag "Lab normal" markiert 
+[rcS] Modus: normal (vergleichbar mit einem Runlevel bzw. einem systemd-Target)
+[rcS] 2.81 s: starte S10hostname
+      Hostname gesetzt: lab-gast
+[rcS] 2.85 s: starte S20netz
+      Loopback: 127.0.0.1/8
+[rcS] 2.96 s: starte S30protokoll
+      Protokolldienst gestartet, Eintrag: user.notice lab: Protokolldienst laeuft
+[rcS] fertig bei 4.04 s
+[anmeldung] Anmeldephase: Login-Shell für Benutzer lab
+      /etc/profile geladen
+      ~/.profile geladen (Benutzerprofil von lab)
+      Shell: -sh, Benutzer: lab, Home: /home/lab
+[anmeldung] Prozesse (die ersten vier; Namen in eckigen Klammern sind Kernel-Threads):
+PID   USER     COMMAND
+    1 root     init
+    2 root     [kthreadd]
+    3 root     [pool_workqueue_]
+    4 root     [kworker/R-rcu_g]
+[anmeldung] Kernel-Marken aus dmesg:
+[    0.000000] Command line: BOOT_IMAGE=(hd0,gpt1)/vmlinuz console=ttyS0 quiet loglevel=3 lab.mode=normal
+[    2.611270] Run /init as init process
+[    4.210933] reboot: Power down
+
+## 6. Secure Boot: dieselbe Platte mit Secure-Boot-Firmware (Microsoft-Schlüssel) – GRUB ist nicht signiert
+BdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x3,0x0)
+BdsDxe: failed to load Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x3,0x0): Access Denied
+
+## 7. Vertrauenskette (Modell): Messwerte wie in einem TPM-Register (PCR) verketten
+Endwert (unverändert): 868540f98c4778d82f728b82de6471d5...
+Endwert (ein Byte mehr im Bootloader): 90ae850cd0e6bb029815904117ae8019...
+gleich: False -> jede Änderung in einem Glied verändert den Endwert; ein TPM könnte den Wert gegen eine Vorgabe prüfen (Measured Boot).
+
+## 8. Boot-Modi und Startfehler (direkter Kernelstart ohne Bootloader)
+--- Kernel-Parameter lab.mode=rescue (vergleichbar mit systemd.unit=rescue.target oder einem Einzelbenutzer-Modus)
+[rcS] Kernel-Kommandozeile: console=ttyS0 quiet loglevel=3 lab.mode=rescue
+[rcS] Modus: rescue (vergleichbar mit einem Runlevel bzw. einem systemd-Target)
+[rcS] 2.52 s: starte S10hostname
+      Rettungsmodus: nur Hostname (lab-rescue); kein Netz, kein Protokolldienst
+[rcS] fertig bei 2.57 s
+      /etc/profile geladen
+      ~/.profile geladen (Benutzerprofil von lab)
+      Shell: -sh, Benutzer: lab, Home: /home/lab
+--- Fehlerfall: falscher Name für das erste Programm (rdinit=/gibtsnicht)
+Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0)
+Zeilen mit "as init process" im Protokoll: 0

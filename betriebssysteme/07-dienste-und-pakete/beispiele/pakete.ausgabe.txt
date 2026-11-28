@@ -1,0 +1,137 @@
+
+## 1. Paketverwaltung unter Linux: Abfragen (Paket, Datei, Version, Quelle)
+$ dpkg -S /usr/bin/ls
+coreutils: /usr/bin/ls
+$ dpkg-query -W -f='${Package} ${Version} ${Architecture} ${Status}\n' coreutils
+coreutils 9.4-3ubuntu6.3 amd64 install ok installed
+$ apt-cache policy coreutils | sed -n '1,4p'
+coreutils:
+  Installed: 9.4-3ubuntu6.3
+  Candidate: 9.4-3ubuntu6.3
+  Version table:
+$ dpkg -L coreutils | head -4
+/.
+/usr
+/usr/bin
+/usr/bin/[
+Entsprechungen (Fachwissen, nicht ausgeführt): apt install ↔ dnf install ↔ zypper install; apt-cache policy ↔ dnf info; dpkg -L ↔ rpm -ql; dpkg -S ↔ rpm -qf.
+
+## 2. Eigenes signiertes Archiv: zwei Bibliotheksversionen und zwei Programme mit widersprüchlichen Abhängigkeiten
+$ ls archiv | tr '\n' ' '; echo
+InRelease Packages Release Release.gpg lab-altapp_1.0_all.deb lab-app_1.0_all.deb lab-lib_1.0_all.deb lab-lib_2.0_all.deb 
+$ apt-get update 2>&1 | grep -v 'Error connecting' | sed 's#/tmp/os01#W#g' | cut -c1-110
+Get:1 file:W/archiv ./ InRelease [1093 B]
+Get:1 file:W/archiv ./ InRelease [1093 B]
+Get:2 file:W/archiv ./ Packages [1873 B]
+Reading package lists...
+$ apt-cache policy lab-lib | sed -n '1,3p;/Version table/,$p' | head -6
+lab-lib:
+  Installed: (none)
+  Candidate: 2.0
+  Version table:
+     2.0 500
+        500 file:/tmp/os01/archiv ./ Packages
+--- Auflösung: lab-app braucht lab-lib (>= 2.0), lab-altapp braucht lab-lib (<< 2.0)
+$ apt-get -s install lab-app | grep -E '^(Inst|Conf|E:)'
+Inst lab-lib (2.0 localhost [all])
+Inst lab-app (1.0 localhost [all])
+Conf lab-lib (2.0 localhost [all])
+Conf lab-app (1.0 localhost [all])
+$ apt-get -s install lab-app lab-altapp 2>&1 | grep -vE '^(Reading|Building|The following|  )' | head -6 | cut -c1-120
+Some packages could not be installed. This may mean that you have
+requested an impossible situation or if you are using the unstable
+distribution that some required packages have not yet been created
+or been moved out of Incoming.
+
+ lab-altapp : Depends: lab-lib (< 2.0) but 2.0 is to be installed
+
+## 3. Vertrauenskette: Signatur, Hash, Schlüssel – drei Manipulationen
+--- a) Release verändert (Signatur passt nicht mehr)
+$ apt-get update 2>&1 | grep -v 'Error connecting' | grep -E 'BADSIG|invalid|signature|E:' | head -2 | sed 's#/tmp/os01#W#g' | cut -c1-120
+  The following signatures were invalid: BADSIG A1E023D41A3A4889 Lab Archiv <lab@example>
+W: An error occurred during the signature verification. The repository is not updated and the previous index files will 
+--- b) Paketdatei verändert (Hash aus Packages passt nicht mehr)
+$ cd /tmp/os01/apt/cache/archives && apt-get download lab-lib=2.0 2>&1 | grep -E 'Hash|Size|E:' | head -2 | sed 's#/tmp/os01#W#g' | cut -c1-130
+  Hash Sum mismatch
+  Hashes of expected file:
+--- c) Archiv ohne Signatur (kein signed-by, keine Signaturdateien)
+$ apt-get update 2>&1 | grep -v 'Error connecting' | grep -E 'not signed|E:|Err' | head -2 | sed 's#/tmp/os01#W#g' | cut -c1-130
+E: The repository 'file:W/archiv-unsigned ./ Release' is not signed.
+--- Der Ubuntu-Archivschlüssel dieses Systems (Fingerabdruck als Vergleichswert, nicht geprüft gegen die Ubuntu-Webseite)
+$ gpg --show-keys --with-fingerprint --with-colons /usr/share/keyrings/ubuntu-archive-keyring.gpg 2>/dev/null | awk -F: '/^fpr/ {print $10}' | head -2
+790BC7277767219C42C86F933B4FE6ACC0B21F32
+843938DF228D22F7B3742BC0D94AA3F0EFE21092
+
+## 4. Installation, Update und Rollback in einer Sandbox (dpkg --root)
+$ dpkg --root=/tmp/os01/sys --force-not-root --force-script-chrootless -i archiv/lab-lib_1.0_all.deb 2>&1 | grep -E 'Setting up|Selecting|E:' | head -2; cat /tmp/os01/sys/usr/share/lab-lib/version.txt
+Selecting previously unselected package lab-lib.
+Setting up lab-lib (1.0) ...
+lab-lib 1.0
+$ dpkg --root=/tmp/os01/sys --force-not-root --force-script-chrootless -i archiv/lab-lib_2.0_all.deb 2>&1 | grep -E 'Preparing|Unpacking|Setting' | head -3 | cut -c1-90; cat /tmp/os01/sys/usr/share/lab-lib/version.txt
+Preparing to unpack archiv/lab-lib_2.0_all.deb ...
+Unpacking lab-lib (2.0) over (1.0) ...
+Setting up lab-lib (2.0) ...
+lab-lib 2.0
+$ dpkg --root=/tmp/os01/sys --force-not-root --force-script-chrootless -i archiv/lab-altapp_1.0_all.deb 2>&1 | grep -iE 'depends|error|dependency' | head -2 | cut -c1-140
+dpkg: dependency problems prevent configuration of lab-altapp:
+ lab-altapp depends on lab-lib (<< 2.0); however:
+--- Rollback auf die alte Version
+$ dpkg --root=/tmp/os01/sys --force-not-root --force-script-chrootless -i archiv/lab-lib_1.0_all.deb 2>&1 | grep -E 'downgrad|Unpacking|Preparing' | head -2 | cut -c1-90; cat /tmp/os01/sys/usr/share/lab-lib/version.txt
+dpkg: warning: downgrading lab-lib from 2.0 to 1.0
+Preparing to unpack archiv/lab-lib_1.0_all.deb ...
+lab-lib 1.0
+$ dpkg --compare-versions 2.0 gt 1.0 && echo '2.0 ist neuer als 1.0'; dpkg --compare-versions 1.0-1ubuntu0.1 gt 1.0-1 && echo '1.0-1ubuntu0.1 ist neuer als 1.0-1 (Sicherheitsaktualisierungen erhöhen oft nur den Zusatz)'
+2.0 ist neuer als 1.0
+1.0-1ubuntu0.1 ist neuer als 1.0-1 (Sicherheitsaktualisierungen erhöhen oft nur den Zusatz)
+Patchfenster (Fachwissen): erst Testsystem, dann Produktion in Wellen; vor dem Update Sicherung oder Snapshot; Rückfallweg wie oben vorbereiten. Windows (nicht ausgeführt): MSI per 'msiexec /i paket.msi /qn', winget per 'winget install --id <Kennung> --silent', zentral über WSUS oder Intune.
+
+## 5. Dienste: Unit-Datei prüfen, Reihenfolge der Abhängigkeiten, Signale an einen Daemon
+$ systemd-analyze verify units/lab-db.service units/lab-web.service 2>&1 | grep -v 'Binding to IPv6' | sed 's#/tmp/os01#W#g'; echo "Ende-Status von verify: ${PIPESTATUS[0]} (keine Meldung = Dateien in Ordnung)"
+W/units/lab-web.service:11: Special user nobody configured, this is not safe!
+Ende-Status von verify: 0 (keine Meldung = Dateien in Ordnung)
+$ systemd-analyze verify units/relativ.service 2>&1 | grep -v 'Binding to IPv6' | sed 's#/tmp/os01#W#g' | cut -c1-140
+W/units/relativ.service:11: Special user nobody configured, this is not safe!
+Startreihenfolge nach After=/Requires= (Modell, keine echte systemd-Auswertung): lab-db.service -> lab-web.service
+$ cat daemon.log
+Daemon gestartet, PID-Datei geschrieben, Konfiguration: Konfiguration v1
+SIGHUP: Konfiguration neu gelesen -> Konfiguration v2
+SIGTERM: sauber beendet
+Restart=on-failure in der Unit heißt: systemd startet den Dienst nach RestartSec neu, wenn er mit Fehlerstatus endet (Fachwissen, nicht ausgeführt: kein systemd als Init im Container).
+
+## 6. Konfigurationsvorrang: Hauptdatei, Einbindung, Standardwerte (sshd)
+$ sshd -T -f sshd_config 2>&1 | grep -iE '^(maxauthtries|permitrootlogin|passwordauthentication)'
+maxauthtries 3
+permitrootlogin no
+passwordauthentication yes
+$ sshd -T -f /dev/null -h hostkey 2>&1 | grep -iE '^(maxauthtries|permitrootlogin|passwordauthentication)'
+maxauthtries 6
+permitrootlogin without-password
+passwordauthentication yes
+Lesart: Der erste gesetzte Wert gewinnt, deshalb steht Include vor den Standardzeilen: MaxAuthTries ist 3 (Einbindung), nicht 6 (Hauptdatei). Ohne Datei gelten die Standardwerte des Programms (zweiter Block).
+$ printf 'PermitRootLogin vielleicht\n' > kaputt_config; sshd -t -f kaputt_config 2>&1 | head -2 | cut -c1-120
+kaputt_config line 1: unsupported option "vielleicht".
+
+## 7. Versionskonflikte bei Bibliotheken: eine fehlende und zwei nebeneinander installierte Versionen
+$ LD_LIBRARY_PATH=lib1:lib2 ./app1; LD_LIBRARY_PATH=lib1:lib2 ./app2
+Bibliotheksversion 1
+Bibliotheksversion 2
+$ ./app1 2>&1 | head -2
+./app1: error while loading shared libraries: libver.so.1: cannot open shared object file: No such file or directory
+$ LD_LIBRARY_PATH=lib1:lib2 ldd app1 | grep libver; LD_LIBRARY_PATH=lib1:lib2 ldd app2 | grep libver
+	libver.so.1 => lib1/libver.so.1 (0x00007fb5fcbe4000)
+	libver.so.2 => lib2/libver.so.2 (0x00007faa27739000)
+Zwei Programme brauchen verschiedene Hauptversionen (soname libver.so.1 und libver.so.2): beide können nebeneinander installiert sein; fehlt eine, meldet der Lader den Fehler. Windows (nicht ausgeführt): ähnliche Konflikte bei DLLs; der Side-by-Side-Speicher WinSxS hält mehrere Versionen vor.
+
+## 8. Softwareinventar und Lizenzen
+$ echo "installierte Pakete: $(wc -l < inventar.txt); Prüfsumme der Liste: $(sha256sum inventar.txt | cut -c1-16)"
+installierte Pakete: 1651; Prüfsumme der Liste: dc9ae0c9e1e8df52
+$ for p in $(cut -f1 inventar.txt | head -300); do grep -h -m1 '^License:' /usr/share/doc/$p/copyright 2>/dev/null | sed 's/^License: *//; s/ .*//'; done | sort | uniq -c | sort -rn | head -5
+     59 GPL-2+
+     29 GPL-3+
+     20 GPL-2
+     16 LGPL-2.1+
+     15 MPL-2.0
+$ cat sandbox-inventar.txt
+lab-app	1.0
+lab-lib	2.0
+Lizenz- und Freigabeaspekte (Fachwissen): die Lizenzzeile aus /usr/share/doc/<Paket>/copyright ist nur ein Hinweis; die Freigabe prüft die Organisation selbst. Die Lizenzzählung oben deckt nur Pakete mit einer 'License:'-Zeile ab.

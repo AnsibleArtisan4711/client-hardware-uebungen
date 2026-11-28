@@ -1,0 +1,120 @@
+
+## 1. Konten und Identitäten: normales Konto, Dienstkonto, Lebenszyklus (Sandbox /tmp/os01/root, nicht das echte /etc)
+$ grep -E '^(UID_MIN|UID_MAX|SYS_UID_MIN|SYS_UID_MAX|GID_MIN)' /etc/login.defs | tr -s ' \t' ' ' | tr '\n' ';'
+UID_MIN 1000;UID_MAX 60000;GID_MIN 1000;
+$ cut -d: -f1,3,4,5,7 /tmp/os01/root/etc/passwd
+root:0:0:root:/bin/bash
+anna:2001:2001:Anna Muster:/bin/bash
+bernd:2002:2002:Bernd Beispiel:/bin/bash
+clara:2003:2003:Clara Test:/bin/bash
+svc-backup:990:990:Dienstkonto Sicherung:/usr/sbin/nologin
+--- Lebenszyklus: sperren, ablaufen lassen, löschen
+$ passwd -R /tmp/os01/root -S bernd | awk '{print $1, "Status:", $2, "(L = gesperrt)"}'
+bernd Status: L (L = gesperrt)
+$ chage -R /tmp/os01/root -l clara | grep 'Account expires'
+Account expires						: Dec 31, 2026
+$ cut -d: -f1 /tmp/os01/root/etc/passwd | tr '\n' ' '
+root anna clara svc-backup 
+## 2. Gruppen und Rollen: setgid-Ordner für eine Fachabteilung
+$ grep -E '^(buchhaltung|it-admin)' /tmp/os01/root/etc/group
+buchhaltung:x:2004:anna,clara
+it-admin:x:2005:clara
+$ ls -ldn /tmp/os01/srv/buchhaltung | awk '{print $1, $3, $4}'
+drwxrws--- 0 2004
+von anna (Mitglied) angelegt: Rechte -rw-r--r-- Besitzer-ID 2001 Gruppen-ID 2004 (setgid vererbt die Gruppe)
+$ setpriv --reuid=2999 --regid=2999 --clear-groups cat /tmp/os01/srv/buchhaltung/rechnung.txt; echo "Ende-Status Fremder: $?"
+cat: /tmp/os01/srv/buchhaltung/rechnung.txt: Permission denied
+Ende-Status Fremder: 1
+
+## 3. Datei- und Verzeichnisrechte: Bits, umask, Sticky-Bit, ACLs mit Maske und Vererbung
+$ setpriv --reuid=2003 --regid=2003 --clear-groups unlink /tmp/os01/share/anna.txt; echo "Ende-Status (Sticky-Bit 1777): $?"
+unlink: cannot unlink '/tmp/os01/share/anna.txt': Operation not permitted
+Ende-Status (Sticky-Bit 1777): 1
+$ (umask 022; touch u22; umask 077; touch u77); ls -l u22 u77 | awk '{print $1, $9}'
+-rw-r--r-- u22
+-rw------- u77
+$ getfacl -c bericht.txt | sed 's/^/  /'
+  user::rw-
+  user:2003:rw-
+  group::r--
+  mask::rw-
+  other::---
+  
+$ getfacl -c bericht.txt | grep -E 'mask|clara|user:2003' | sed 's/^/  nach chmod g-w: /'
+  nach chmod g-w: user:2003:rw-	#effective:r--
+  nach chmod g-w: mask::r--
+$ getfacl -c projekt/neu.txt | grep user: | sed 's/^/  geerbt aus default-ACL: /'
+  geerbt aus default-ACL: user::rw-
+  geerbt aus default-ACL: user:2003:r-x	#effective:r--
+Windows (nicht ausgeführt): icacls <Pfad> zeigt/ändert ACLs; (OI)(CI)(F) beschreibt Vererbung an Dateien und Unterordner; die Registerkarte 'Effektiver Zugriff' berechnet wirksame Rechte aus Gruppen und Verweigerungen.
+
+## 4. Privilegien: setuid, NoNewPrivs, sudoers prüfen
+$ setpriv --reuid=2001 --regid=2001 --clear-groups ./wer
+reale UID 2001, effektive UID 0
+$ setpriv --reuid=2001 --regid=2001 --clear-groups --no-new-privs ./wer
+reale UID 2001, effektive UID 2001
+$ visudo -cf sudoers.gut
+sudoers.gut: parsed OK
+$ visudo -cf sudoers.kaputt 2>&1 | head -2
+sudoers.kaputt:1:21: syntax error
+anna ALL=(root) ALL ALLES
+Grundsatz: Rechte auf einzelne Befehle beschränken (Least Privilege), keine Kennwortfreiheit für 'ALL'. Windows (nicht ausgeführt): UAC trennt Administrator-Token und Standard-Token; 'runas' startet unter anderem Konto.
+
+## 5. Authentisierung: Passwort-Hash, SSH-Schlüssel, TOTP-Rechnung
+$ echo -n 'Test-Passwort-123' | mkpasswd -s -m sha-512 -S abcdefgh | cut -c1-40
+$6$abcdefgh$.7xsMXBIxTwakg5APjSr57vlOEDi
+$ echo -n 'Test-Passwort-123' | mkpasswd -s -m sha-512 -S zyxwvuts | cut -c1-40
+$6$zyxwvuts$NdHnrLM8oeXzW20tqQWSQm495C.m
+Gleiches Passwort, anderer Salt: anderer Hash. Format $6$<Salt>$<Hash> (SHA-512-Crypt).
+$ stat -c '%a %n' schluessel schluessel.pub; ssh-keygen -lf schluessel.pub | cut -d' ' -f1,2 | cut -c1-30
+600 schluessel
+644 schluessel.pub
+256 SHA256:Q+brNBwJqprldhPLioU
+TOTP nach RFC 6238 (SHA-1, 8 Stellen), Zeit 59 s: 94287082 (Testvektor der RFC: 94287082)
+Dasselbe Verfahren in 30-s-Schritten: Zeit 1111111109: 07081804 (Testvektor: 07081804)
+Zentral: Verzeichnisdienst (LDAP, Active Directory) prüft das Passwort online; offline funktionieren nur zwischengespeicherte Anmeldungen (Fachwissen, nicht ausgeführt).
+
+## 6. Passwort- und Kontorichtlinien: Stärke, Alterung, Sperre
+Passwort1                                Bewertung (pwscore): Password quality check failed:  The password fails the dictionary check - it is based on a dictionary word 
+Tr0ub4dor&3                              Bewertung (pwscore): 84 
+kleiner-gruener-esel-faehrt-regenbogen   Bewertung (pwscore): 100 
+Modell (gleichverteilt zufällig, Annahme!): 8 Zeichen aus 94 = 52 Bit; 4 Wörter aus 7776 (Diceware-Liste) = 52 Bit; 6 Wörter = 78 Bit
+Von Menschen gewählte Passwörter sind weit weniger zufällig; die Zahlen sind Obergrenzen.
+$ chage -R /tmp/os01/root -l anna | grep -E 'Maximum|Minimum|warning'
+Minimum number of days between password change		: 1
+Maximum number of days between password change		: 90
+Number of days of warning before password expires	: 14
+$ grep -E '^(deny|unlock_time)' /etc/security/faillock.conf 2>/dev/null | head -2 || true; echo 'faillock-Bibliothek vorhanden: '$(ls /lib/x86_64-linux-gnu/security/pam_faillock.so 2>/dev/null | wc -l)
+faillock-Bibliothek vorhanden: 1
+Abwägung (Fachwissen, Quelle vor Veröffentlichung prüfen): feste Wechselintervalle erzeugen schwache Muster (Passwort1, Passwort2, ...); Länge und Mehrfaktor-Authentisierung bringen mehr; eine Kontosperre nach wenigen Fehlversuchen kann zum Aussperren fremder Konten missbraucht werden.
+
+## 7. Rechteaudit: auffällige Dateien und Konten finden, mit Basislinie vergleichen
+$ bash rechteaudit.sh /tmp/os01/audit
+weltbeschreibbare Dateien:
+  666 offen.txt
+setuid/setgid-Dateien:
+  4755 sonderrecht
+Dateien ohne bekannten Besitzer (Waisen):
+  3333:3333 waise.txt
+$ awk -F: '$2 == "" {print "Konto ohne Passwortfeld: " $1}' /tmp/os01/root/etc/shadow; awk -F: '$3 == 0 && $1 != "root" {print "zweites Konto mit UID 0: " $1}' /tmp/os01/root/etc/passwd; echo 'Kontenprüfung beendet (keine Treffer = nichts gemeldet)'
+Kontenprüfung beendet (keine Treffer = nichts gemeldet)
+$ diff basis.txt jetzt.txt | grep '^[<>]'
+< it-admin:clara
+> it-admin:clara,anna
+Zeilen mit '<' gelten in der Basislinie, '>' im aktuellen Stand: so wird eine Änderung der Gruppenmitgliedschaft nachvollziehbar (Rezertifizierung).
+
+## 8. Fehlerbilder korrigieren: zu breite Rechte, verwaiste Konten, falsch geerbte ACL
+$ ls -ld privat privat/gehalt.txt | awk '{print $1, $9}'
+drwxrwxrwx privat
+-rw-rw-rw- privat/gehalt.txt
+$ ls -ld privat privat/gehalt.txt | awk '{print "korrigiert:", $1, $9}'
+korrigiert: drwx------ privat
+korrigiert: -rw------- privat/gehalt.txt
+$ ls -ln audit/waise.txt | awk '{print "Waise: Besitzer-ID", $3, "ohne Konto -> neu zuordnen oder löschen"}'; chown 2001:2001 audit/waise.txt; ls -ln audit/waise.txt | awk '{print "zugeordnet: Besitzer-ID", $3}'
+Waise: Besitzer-ID 3333 ohne Konto -> neu zuordnen oder löschen
+zugeordnet: Besitzer-ID 2001
+$ getfacl -c vererbt/zugang.txt | grep -E 'user:2003|mask' | sed 's/^/  Datei erbt: /'
+  Datei erbt: user:2003:rwx	#effective:rw-
+  Datei erbt: mask::rw-
+$ getfacl -c vererbt | grep -c default | sed 's/^/Default-Einträge nach setfacl -k: /'
+Default-Einträge nach setfacl -k: 0

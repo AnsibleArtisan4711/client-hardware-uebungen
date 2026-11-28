@@ -1,0 +1,140 @@
+
+## 1. Installationswege: automatisierte Installation, Netzwerkstart, Image
+$ cloud-init schema --config-file user-data
+Valid schema user-data
+$ dnsmasq --test -C pxe.conf
+dnsmasq: syntax check OK.
+$ python3 -c "import xml.dom.minidom as m; d=m.parse('unattend.xml'); print('unattend.xml wohlgeformt; Konfigurationsphasen:', [e.getAttribute('pass') for e in d.getElementsByTagName('settings')])"
+unattend.xml wohlgeformt; Konfigurationsphasen: ['windowsPE', 'specialize', 'oobeSystem']
+Hinweis: Das Gerüst von unattend.xml ist nur auf Wohlgeformtheit geprüft, nicht gegen das Windows-Schema und nicht in einer Windows-Installation.
+
+## 2. MBR gegen GPT: dieselbe Platte, zwei Partitionstabellen
+$ sfdisk -d mbr.img | grep -E 'label|start' | sed 's/^/MBR  /'
+MBR  label: dos
+MBR  label-id: 0xdabcd6de
+MBR  mbr.img1 : start=        2048, size=       81920, type=83
+MBR  mbr.img2 : start=       83968, size=       20480, type=82
+$ sfdisk -d gpt.img | grep -E 'label|start' | sed 's/^/GPT  /'
+GPT  label: gpt
+GPT  label-id: FF9A47FD-4904-4CFE-9417-E1EC23DC1CDF
+GPT  gpt.img1 : start=        2048, size=       81920, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=CAFE6383-978D-4BE0-92AC-7B3CE68AF48A
+GPT  gpt.img2 : start=       83968, size=       20480, type=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F, uuid=F709FC66-526A-425D-9787-E609B71ED03D
+MBR: Signatur an Offset 510: 55aa | Partitionstyp-Byte 1. Eintrag: 0x83
+GPT: LBA 0 ist ein "Protective MBR": Typ 0xee (0xEE), Signatur 55aa
+GPT: LBA 1 beginnt mit EFI PART ; Anzahl Einträge 128 ; Revision 00000100
+GPT: Sicherungs-Header am Plattenende beginnt mit EFI PART
+MBR-Grenze: 2^32 Sektoren x 512 Byte = 2.0 TiB; mit 4096-Byte-Sektoren 16.0 TiB
+--- Versuch: Partition über 2 TiB in einer MBR-Tabelle, danach in einer GPT
+$ printf 'label: dos\nstart=2048, size=2.5T\n' | sfdisk gross.img 2>&1 | grep -iE 'error|fail|exceed|invalid|value|Created|partition' | head -3
+>>> The size of this disk is 3 TiB (3298534883328 bytes). DOS partition table format cannot be used on drives for volumes larger than 2199023255040 bytes for 512-byte sectors. Use GUID partition table format (GPT).
+Created a new DOS (MBR) disklabel with disk identifier 0x7d163e41.
+Failed to add #1 partition: No space left on device
+$ sgdisk -o -n1:2048:+2800G gross.img >/dev/null 2>&1; sgdisk -p gross.img | tail -2
+Number  Start (sector)    End (sector)  Size       Code  Name
+   1            2048      5872027647   2.7 TiB     8300  
+
+## 3. Partitionierungsstrategie: Layout für eine 256-GB-Platte planen und anlegen
+$ sgdisk -p plan.img | tail -7
+
+Number  Start (sector)    End (sector)  Size       Code  Name
+   1            2048         1050623   512.0 MiB   EF00  EFI
+   2         1050624       126879743   60.0 GiB    8304  system
+   3       126879744       143656959   8.0 GiB     8200  swap
+   4       143656960       145754111   1024.0 MiB  2700  recovery
+   5       145754112       536870878   186.5 GiB   8300  daten
+Begründung: ESP für die Firmware (FAT), System getrennt von Daten (Neuinstallation ohne Datenverlust, getrennte Sicherung, volle Daten füllen das System nicht), Swap nach Speicherbedarf, Recovery-Partition am Plattenende (Windows legt sie nach dem System an; Typ-Codes sind die von sgdisk).
+
+## 4. Volumes und RAID: Btrfs-RAID1 über zwei Loop-Geräte, Ausfall eines Geräts, und Parität (Rechnung)
+$ btrfs filesystem df /tmp/os01/m/r1 | head -3
+Data, RAID1: total=64.00MiB, used=0.00B
+System, RAID1: total=8.00MiB, used=16.00KiB
+Metadata, RAID1: total=32.00MiB, used=128.00KiB
+Prüfsumme vorher:  80074e1ba6569000
+$ btrfs filesystem show /tmp/os01/m/r1 2>&1 | grep -iE 'missing|devid' | head -3
+	devid    1 size 256.00MiB used 104.00MiB path /dev/loop0
+	devid    2 size 0 used 0 path <missing disk> MISSING
+Prüfsumme nach Ausfall von Gerät 2 (degraded): 80074e1ba6569000
+RAID-5-Prinzip: 3 Datenblöcke + Parität = 92065e81d14a168c
+Block 2 verloren, aus den übrigen und der Parität rekonstruiert: True
+Nicht ausgeführt: LVM und mdadm (der Kernel dieses Containers hat weder Device-Mapper noch md, siehe befehle-nicht-bestaetigt.md); Storage Spaces unter Windows ebenfalls nicht.
+
+## 5. Dateisysteme unter Linux: ext4, XFS, Btrfs mit Journal bzw. Snapshot
+$ df -T /tmp/os01/m/ext4 /tmp/os01/m/xfs /tmp/os01/m/btrfs | awk 'NR==1 || /os01/ {print $2, $3, $7}' | sed 's#/tmp/os01/m/##'
+Type 1K-blocks Mounted
+ext4 271280 ext4
+xfs 241664 xfs
+btrfs 307200 btrfs
+$ dumpe2fs -h fs-ext4.img 2>/dev/null | grep -E 'Filesystem features|Journal (features|size)|Block size' | cut -c1-120
+Filesystem features:      has_journal ext_attr resize_inode dir_index filetype needs_recovery extent 64bit flex_bg spars
+Block size:               4096
+Journal features:         (none)
+$ xfs_info /tmp/os01/m/xfs | grep -E 'log  |meta-data' | head -2 | cut -c1-110
+meta-data=/dev/loop1             isize=512    agcount=4, agsize=19200 blks
+log      =internal log           bsize=4096   blocks=16384, version=2
+$ echo "aktuell: $(cat /tmp/os01/m/btrfs/a.txt)  |  Snapshot: $(cat /tmp/os01/m/btrfs/snap1/a.txt)"
+aktuell: geändert  |  Snapshot: Datei in btrfs
+$ echo -n 'Schreiben in den Snapshot: '; echo x > /tmp/os01/m/btrfs/snap1/neu.txt 2>&1
+Schreiben in den Snapshot: bash: line 1: /tmp/os01/m/btrfs/snap1/neu.txt: Read-only file system
+
+## 6. Dateisysteme unter Windows: NTFS (echt über ntfs-3g), FAT32 (Rechnung), ReFS (nicht ausgeführt)
+$ ls -l /tmp/os01/m/ntfs/bericht.txt | awk '{print "Dateigröße laut ls:", $5, "Byte"}'
+Dateigröße laut ls: 12 Byte
+$ cat '/tmp/os01/m/ntfs/bericht.txt:notiz'
+versteckter Inhalt
+$ ls /tmp/os01/m/ntfs
+bericht.txt
+FAT32: Dateigröße höchstens 2^32 - 1 = 4294967295 Byte (4 GiB minus 1 Byte)
+FAT32: Cluster-Nummern 28 Bit -> bei 32-KiB-Clustern höchstens 8192.0 GiB-Größenordnung (Fachwissen, nicht gemessen)
+Nicht ausgeführt: ReFS, Quotas und Windows-ACLs (kein Windows); NTFS hier mit ntfs-3g (Treiber im Benutzerraum), nicht der Windows-Treiber.
+
+## 7. Mounting: fstab prüfen, Mount-Optionen, Bind-Mount
+$ findmnt --verify --tab-file fstab.test 2>&1 | grep -vE '^$' | cut -c1-120 | head -8
+0 parse errors, 1 error, 3 warnings
+/tmp/os01/m/ext4
+   [W] non-bind mount source /tmp/os01/fs-ext4.img is a directory or regular file
+/tmp/os01/m/x
+   [E] unreachable on boot required target: No such file or directory
+   [W] unreachable source: /dev/doesnotexist: No such file or directory
+   [W] cannot detect on-disk filesystem type (No such file or directory)
+$ findmnt -no TARGET,FSTYPE,OPTIONS /tmp/os01/m/ext4 | sed 's#/tmp/os01/m/##' | cut -c1-90
+ext4 ext4   rw,relatime
+$ findmnt -no TARGET,FSTYPE,OPTIONS /tmp/os01/m/ext4 | sed 's#/tmp/os01/m/##' | cut -c1-90
+ext4 ext4   ro,relatime
+$ echo test > /tmp/os01/m/ext4/neu.txt; echo "Ende-Status: $?"
+bash: line 1: /tmp/os01/m/ext4/neu.txt: Read-only file system
+Ende-Status: 1
+$ ls /tmp/os01/m/bind
+a.txt
+lost+found
+
+## 8. Prüfung und Reparatur: Superblock beschädigen und mit dem Sicherungs-Superblock reparieren
+$ e2fsck -fn fs-ext4.img | grep -E 'files'
+e2fsck 1.47.0 (5-Feb-2023)
+ext4lab: 12/76800 files (0.0% non-contiguous), 8987/76800 blocks
+$ e2fsck -fn fs-ext4.img 2>&1 | head -3
+e2fsck 1.47.0 (5-Feb-2023)
+ext2fs_open2: Bad magic number in super-block
+e2fsck: Superblock invalid, trying backup blocks...
+$ e2fsck -fy -b 32768 -B 4096 fs-ext4.img 2>&1 | grep -vE '^$' | tail -6
+Fix? yes
+Padding at end of inode bitmap is not set. Fix? yes
+Block bitmap differences: Group 0 block bitmap does not match checksum.
+FIXED.
+ext4lab: ***** FILE SYSTEM WAS MODIFIED *****
+ext4lab: 12/76800 files (0.0% non-contiguous), 8987/76800 blocks
+$ e2fsck -fn fs-ext4.img | grep -E 'files'
+e2fsck 1.47.0 (5-Feb-2023)
+ext4lab: 12/76800 files (0.0% non-contiguous), 8987/76800 blocks
+$ xfs_repair -n fs-xfs.img 2>&1 | grep -iE 'phase [1-3]|no modify|bad' | head -4
+Phase 1 - find and verify superblock...
+Phase 2 - using internal log
+Phase 3 - for each AG...
+No modify flag set, skipping phase 5
+$ btrfs check fs-btrfs.img 2>&1 | head -3
+[1/7] checking root items
+[2/7] checking extents
+[3/7] checking free space tree
+$ smartctl -i /dev/vda 2>&1 | grep -E 'vda'
+/dev/vda: Unable to detect device type
+Eine virtuelle Platte meldet keine SMART-Werte; auf echter Hardware zeigt 'smartctl -H' den Gesamtzustand und 'smartctl -A' die Attribute (Fachwissen, nicht ausgeführt).
+chkdsk, Get-Volume und Repair-Volume (Windows) sind nicht ausgeführt.

@@ -1,0 +1,118 @@
+
+## 1. Baseline pruefen: Soll gegen Ist (sshd-Konfiguration)
+$ ./check.sh etc/sshd_schwach; echo exit=$?
+FAIL  permitrootlogin          soll=no     ist=yes
+FAIL  passwordauthentication   soll=no     ist=yes
+FAIL  x11forwarding            soll=no     ist=yes
+FAIL  maxauthtries             soll=3      ist=10
+PASS  permitemptypasswords     soll=no     ist=no
+Ergebnis: 4 Abweichung(en)
+exit=4
+$ ./check.sh etc/sshd_gehaertet; echo exit=$?
+PASS  permitrootlogin          soll=no     ist=no
+PASS  passwordauthentication   soll=no     ist=no
+PASS  x11forwarding            soll=no     ist=no
+PASS  maxauthtries             soll=3      ist=3
+PASS  permitemptypasswords     soll=no     ist=no
+Ergebnis: 0 Abweichung(en)
+exit=0
+$ /usr/sbin/sshd -t -f etc/sshd_gehaertet && echo 'Syntax der gehaerteten Datei: ok'
+Syntax der gehaerteten Datei: ok
+Merke: Geprueft wird die wirksame Konfiguration (sshd -T), nicht der Dateitext; Soll-Werte stammen aus einer benannten Quelle (z. B. interne Richtlinie, CIS-Benchmark, BSI-Baustein) und werden dokumentiert.
+
+## 2. Kernel-Parameter (sysctl) lesen und vergleichen
+$ while IFS== read k v; do i=$(sysctl -n $k 2>/dev/null); [ "$i" = "$v" ] && s=PASS || s=FAIL; printf '%-5s %-36s soll=%s ist=%s\n' $s $k $v "$i"; done < sysctl_soll.txt
+PASS  kernel.randomize_va_space            soll=2 ist=2
+FAIL  net.ipv4.conf.all.rp_filter          soll=1 ist=0
+PASS  net.ipv4.tcp_syncookies              soll=1 ist=1
+FAIL  net.ipv4.conf.all.accept_redirects   soll=0 ist=1
+FAIL  fs.protected_symlinks                soll=1 ist=0
+Hinweis: Die FAIL-Zeilen dieses Laufs betreffen die Container-VM und nicht ein Muster-System; die Pruefung zeigt, dass Ist und Soll abweichen koennen und dokumentiert werden muessen.
+
+## 3. SUID/SGID und world-writable: Inventar und Abweichung
+$ find /usr/bin /usr/sbin /bin /sbin -xdev -perm -4000 -type f 2>/dev/null | sort | tee suid_basis.txt | wc -l | sed 's/^/SUID-Dateien in den Systempfaden: /'
+SUID-Dateien in den Systempfaden: 15
+$ find test -perm -4000 -type f
+test/tool
+$ find test -perm -0002 -type f
+test/offen.conf
+$ find /usr/bin /usr/sbin /bin /sbin -xdev -perm -4000 -type f 2>/dev/null | sort | diff suid_basis.txt - && echo 'Systempfade unveraendert'
+Systempfade unveraendert
+Eine neue SUID-Datei fiele im Vergleich mit der Basis sofort auf; unter test/ liegt sie nur im Arbeitsordner.
+
+## 4. Dateiintegritaet mit AIDE
+$ aide -c aide.conf --init 2>&1 | grep -E 'AIDE successfully|Number of entries' ; cp aide.db.new aide.db
+AIDE successfully initialized database.
+Number of entries:	3
+$ aide -c aide.conf --check 2>&1 | grep -E 'AIDE found|AIDE found NO' | head -1
+AIDE found NO differences between database and filesystem. Looks okay!!
+$ aide -c aide.conf --check 2>&1 | grep -E 'AIDE found|^(Added|Changed|Removed)|^(f|d)[ +-]|dienst.conf|neu.sh' | sed 's#/tmp/os01/##' | head -8
+AIDE found differences between database and filesystem!!
+Added entries:
+f+++++++++++++++++: ueberwacht/neu.sh
+Changed entries:
+f > ...     H     : ueberwacht/dienst.conf
+File: ueberwacht/dienst.conf
+AIDE meldet geaenderte und neue Dateien. Ob die Aenderung gewollt war, entscheidet der Mensch; danach wird die Datenbank neu erzeugt. Die Datenbank selbst gehoert auf einen schreibgeschuetzten Ort.
+
+## 5. Verschluesselung ruhender Daten: LUKS-Header (ohne Geraetezuordnung)
+$ cryptsetup luksDump luks.img | grep -E '^Version|Cipher|^  [0-9]: luks2|PBKDF|Key Slots|^[ 0-9]+: luks2' | head -8
+Version:       	2
+  0: luks2
+	Cipher:     aes-xts-plain64
+	Cipher key: 512 bits
+	PBKDF:      pbkdf2
+$ cryptsetup luksDump luks.img | sed -n '/^Keyslots/,/^Tokens/p' | grep -E '^  [0-9]+: luks2'
+  0: luks2
+Test Passphrase-Eins: exit=0
+No key available with this passphrase.
+Test falsch: exit=2
+$ cryptsetup luksAddKey --pbkdf pbkdf2 --pbkdf-force-iterations 1000 -d pw1 luks.img pw2; cryptsetup luksDump luks.img | sed -n '/^Keyslots/,/^Tokens/p' | grep -E '^  [0-9]+: luks2' | tr '\n' ' '; echo
+  0: luks2   1: luks2 
+$ cryptsetup luksHeaderBackup luks.img --header-backup-file header.bak && ls -l header.bak | awk '{print "Header-Sicherung:", $5, "Bytes"}'
+Header-Sicherung: 16777216 Bytes
+$ cryptsetup open --test-passphrase -d pw1 luks.img; echo exit=$?
+Device luks.img is not a valid LUKS device.
+exit=1
+$ cryptsetup luksHeaderRestore -q luks.img --header-backup-file header.bak; cryptsetup open --test-passphrase -d pw1 luks.img; echo exit=$?
+exit=0
+Ohne den LUKS-Header sind die Daten unzugaenglich; die Header-Sicherung gehoert getrennt vom Datentraeger aufbewahrt. Das Mapping (cryptsetup open ... /dev/mapper) fehlt in dieser VM mangels device-mapper und wurde nicht ausgefuehrt.
+
+## 6. Anwendungssteuerung: Allowlist nach Pruefsumme
+$ ./starte.sh ./erlaubt.bin; echo exit=$?
+ERLAUBT ./erlaubt.bin (8a63c98320173f79e263115e10cefc170155e47d1fd4b5a
+exit=0
+$ ./starte.sh ./fremd.bin; echo exit=$?
+ABGELEHNT ./fremd.bin (Summe nicht in Allowlist)
+exit=1
+$ ./starte.sh ./erlaubt.bin; echo exit=$?
+ABGELEHNT ./erlaubt.bin (Summe nicht in Allowlist)
+exit=1
+Schon ein angehaengtes Byte aendert die Summe. Produktive Loesungen (AppLocker/WDAC unter Windows, fapolicyd/IMA unter Linux) pruefen zusaetzlich Signatur und Herausgeber.
+
+## 7. Firewall-Regelwerk vor dem Einspielen pruefen
+$ nft -c -f regeln.nft && echo 'Syntax ok (nur geprueft, nicht eingespielt)'
+Syntax ok (nur geprueft, nicht eingespielt)
+$ nft -c -f regeln_defekt.nft 2>&1 | head -3
+regeln_defekt.nft:5:9-13: Error: syntax error, unexpected string
+    tcp dprot { 22, 443 } accept
+        ^^^^^
+
+## 8. Beweissicherung und Pruefsummen (Reihenfolge der Fluechtigkeit)
+$ cat beweis.sha256 | cut -c1-72
+5b91a68d4167b5e43a4898fb3dece1b134b4376d9e90d4b021089c021feaf31a  fluech
+7f41362c2edcc5205df7744c2481ff51dab97e49f623bb5df6904f1e98c74a4d  passwd
+$ (cd beweis && sha256sum -c ../beweis.sha256 2>&1) | sed 's/^/ /'
+ fluechtig.txt: OK
+ passwd.kopie: OK
+$ (cd beweis && sha256sum -c ../beweis.sha256 2>&1) | grep -E 'FAILED|WARNING' | sed 's/^/ /'
+ passwd.kopie: FAILED
+ sha256sum: WARNING: 1 computed checksum did NOT match
+Reihenfolge der Fluechtigkeit (RFC 3227, Fachwissen): Register/Cache, Arbeitsspeicher, Netzwerkzustand, laufende Prozesse, Dateisysteme, Datentraeger, entfernte Protokolle, Archive. Erst fluechtige Daten sichern, dann das System anfassen; Original nie veraendern, mit Kopie arbeiten, Uebergabe protokollieren.
+
+## 9. Windows-Haertung und Compliance (nicht ausgefuehrt)
+Windows-Gegenstuecke (Fachwissen, nicht ausgefuehrt):
+  Microsoft Defender Antivirus/Firewall (Get-MpComputerStatus, Get-NetFirewallProfile), BitLocker (Get-BitLockerVolume, Wiederherstellungsschluessel getrennt sichern),
+  AppLocker oder App Control for Business (WDAC) fuer Anwendungssteuerung, lokale Gruppenrichtlinien/GPO, Sicherheitsbaselines (Security Compliance Toolkit),
+  UAC und lokale Administratoren minimieren (LAPS fuer lokale Admin-Passwoerter), Sicherheitsprotokoll mit Audit-Richtlinie.
+Compliance-Rahmen: interne Richtlinie, CIS Benchmarks, BSI IT-Grundschutz (Kompendium), ISO/IEC 27001 Anhang A. Der Nachweis besteht aus Soll-Ist-Vergleich, Abweichungsliste mit Entscheidung (beheben/akzeptieren) und Datum.

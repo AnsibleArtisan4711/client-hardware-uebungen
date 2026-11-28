@@ -1,0 +1,85 @@
+
+## 1. Logging mit rsyslog: Facility, Severity, Filter, eigene Zieldatei
+$ rsyslogd -N1 -f rsyslog.conf 2>&1 | tail -1
+rsyslogd: End of config validation run. Bye.
+$ cat alles.log | cut -c1-110
+2026-11-28T19:38:00 vm user.info webapp: Anfrage /index 200 12ms
+2026-11-28T19:38:00 vm user.warning webapp: Antwortzeit 950ms ueber Schwelle
+2026-11-28T19:38:00 vm user.err webapp: Datenbank nicht erreichbar
+2026-11-28T19:38:00 vm auth.notice sshd: Accepted publickey for anna from 10.20.1.5
+2026-11-28T19:38:00 vm auth.warning sshd: Failed password for invalid user admin from 203.0.113.9
+2026-11-28T19:38:00 vm daemon.crit backup: Zielvolume voll
+--- nur Severity err und schlimmer (<= 3), in eigener Datei:
+$ cat fehler.log | cut -c1-110
+2026-11-28T19:38:00 vm user.err webapp: Datenbank nicht erreichbar
+2026-11-28T19:38:00 vm daemon.crit backup: Zielvolume voll
+$ wc -l < webapp.log | sed 's/^/Zeilen in webapp.log: /'
+Zeilen in webapp.log: 3
+Severity-Stufen: 0 emerg, 1 alert, 2 crit, 3 err, 4 warning, 5 notice, 6 info, 7 debug (RFC 5424). Prioritaet = Facility*8 + Severity, z. B. auth.warning = 4*8+4 = 36.
+$ python3 -c "print('auth.warning ->', 4*8+4, '| user.err ->', 1*8+3)"
+auth.warning -> 36 | user.err -> 11
+
+## 2. Rotation: logrotate verhindert volle Platten
+$ ls -l app.log | awk '{print $5, $9}'
+184893 app.log
+$ logrotate -s lr.state lr.conf; ls app.log* | tr '\n' ' '; echo
+app.log app.log.1.gz 
+$ zcat app.log.1.gz | head -1; zcat app.log.1.gz | wc -l | sed 's/^/Zeilen in app.log.1.gz: /'
+1 Zeile 00000000000000000000000000000000000000000000000001
+Zeilen in app.log.1.gz: 3000
+Merke: Ohne Rotation und ohne Ueberwachung des freien Platzes fuellt ein Log irgendwann das Dateisystem und zieht den Dienst mit.
+
+## 3. Messwerte aus /proc: Basislinie und Schwellwerte
+$ python3 messen.py
+probe      cpu%   mem%  disk%
+0           0.0    6.7   91.7
+1           0.0    6.7   91.7
+2           0.0    6.7   91.7
+3           0.0    6.7   91.7
+4           0.0    6.7   91.7
+Basislinie (Mittel): cpu 0.0 mem 6.7 disk 91.7
+$ python3 -c "exec(open('messen.py').read().split('print(')[0]); r=probe(); print('unter Last: cpu %.1f%%' % r[0]); print('Schwelle 85%%: %s' % ('ALARM' if r[0]>85 else 'ok'))"
+unter Last: cpu 100.0%
+Schwelle 85%: ALARM
+Schwellwerte ohne Basislinie sind Raten; sinnvoll sind Werte relativ zum Normalbetrieb, mit Dauerbedingung (z. B. 5 Minuten ueber Schwelle), damit kurze Spitzen keinen Alarm ausloesen.
+$ cat /proc/loadavg | awk '{print "loadavg 1/5/15 min:", $1, $2, $3, "| CPUs:", 2}' 2>/dev/null || cat /proc/loadavg
+loadavg 1/5/15 min: 0.61 0.36 0.19 | CPUs: 2
+
+## 4. Log-Auswertung: Haeufigkeiten und Zeitachse
+$ awk '{print $8}' access.log | sort | uniq -c | sort -rn
+      3 500
+      3 401
+      3 200
+$ awk '$8==401 {print $1}' access.log | sort | uniq -c | awk '$1>=3 {print "Verdacht Anmeldeversuche:", $2, "("$1"x 401)"}'
+Verdacht Anmeldeversuche: 203.0.113.9 (3x 401)
+$ awk '$8>=500 {split($4,t,":"); print t[2]":"t[3], $6}' access.log | sort | uniq -c
+      2 10:00 /api/items
+      1 10:01 /api/items
+
+## 5. Troubleshooting nach Methode: Dienst startet nicht
+Methode: 1. Symptom beschreiben, 2. Aenderungen erfragen, 3. Hypothese, 4. mit einem Test pruefen, 5. eine Aenderung, 6. verifizieren, 7. dokumentieren.
+$ ./dienst.sh; echo exit=$?
+FEHLER: Konfiguration /nonexistent/app.conf nicht lesbar
+exit=2
+$ CONF=/tmp/os01/app.conf ./dienst.sh; echo exit=$?
+FEHLER: Datenverzeichnis /tmp/os01/daten fehlt oder nicht beschreibbar
+exit=3
+$ CONF=/tmp/os01/app.conf ./dienst.sh 2>&1 | tail -1; echo exit=${PIPESTATUS[0]}
+OSError: [Errno 98] Address already in use
+exit=4
+$ ss -tlnp 2>/dev/null | grep ':7071 ' | grep -o 'users:.*' | cut -c1-40
+users:(("python3",pid=21774,fd=3))      
+$ CONF=/tmp/os01/app.conf ./dienst.sh; echo exit=$?
+lauscht auf 7071
+exit=0
+Jeder Fehler war an einer eigenen Stelle (Konfiguration, Verzeichnis, Port); der Exit-Code (2, 3, 4) grenzt ein. Nach der Behebung wird verifiziert (Ausgabe 'lauscht auf') und dokumentiert.
+$ strace -f -e trace=%file ./dienst.sh 2>&1 | grep nonexistent | cut -c1-100 | head -2
+faccessat2(AT_FDCWD, "/nonexistent/app.conf", R_OK, AT_EACCESS) = -1 ENOENT (No such file or directo
+FEHLER: Konfiguration /nonexistent/app.conf nicht lesbar
+
+## 6. Windows-Ereignisprotokoll und Leistungsdaten (nicht ausgefuehrt)
+Windows-Gegenstuecke (Fachwissen, in diesem Lauf nicht ausgefuehrt):
+  Ereignisanzeige (eventvwr.msc): Protokolle Anwendung, Sicherheit, System; Stufen Information, Warnung, Fehler, Kritisch.
+  PowerShell: Get-WinEvent -LogName System -MaxEvents 20 ; Get-WinEvent -FilterHashtable @{LogName='System'; Level=2}
+  Leistung: perfmon, Get-Counter '\Processor(_Total)\% Processor Time'; Ressourcenmonitor (resmon); Task-Manager.
+  Zuverlaessigkeitsverlauf (perfmon /rel) zeigt Abstuerze und Installationen auf einer Zeitachse.

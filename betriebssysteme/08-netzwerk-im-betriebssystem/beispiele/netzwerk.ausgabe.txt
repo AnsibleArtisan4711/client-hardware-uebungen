@@ -1,0 +1,136 @@
+
+## 1. Der Netzwerkstack: Sockets sind die Schnittstelle zwischen Anwendung und Kernel
+$ strace -f -e trace=network python3 sock.py 2>&1 | grep -E 'socket\(AF_INET|bind|listen|connect\(3|accept|sendto|recvfrom|empfangen' | sed -E 's/, \{sa_family=AF_INET, sin_port=htons\(([0-9]+)\), sin_addr=inet_addr\("([0-9.]+)"\)\}, 16\)/ -> \2:\1/; s/^\[pid +[0-9]+\] //' | cut -c1-110
+socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC, IPPROTO_IP) = 3
+bind(3 -> 127.0.0.1:7070 = 0
+listen(3, 1)                            = 0
+socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC, IPPROTO_IP) = 4
+accept4(3, {sa_family=AF_INET, sin_port=htons(55506), sin_addr=inet_addr("127.0.0.1")}, [16], SOCK_CLOEXEC) = 
+sendto(4, "hallo", 5, 0, NULL, 0)       = 5
+recvfrom(5, "hallo", 10, 0, NULL, NULL) = 5
+empfangen: b'hallo' von ('127.0.0.1', 55506)
+Zuordnung (Fachwissen): Anwendung = HTTP/SSH/DNS-Client; Transportschicht im Kernel = TCP/UDP (Ports, Verbindungen); Netzwerkschicht = IP, Routing, Firewall-Haken (netfilter); Sicherungsschicht = Treiber und Netzwerkkarte (MAC, ARP).
+
+## 2. IP-Konfiguration: DHCP-Lease von dnsmasq, statische Adresse, mehrere Adressen
+$ ip netns exec osc dhclient -1 -v -sf /tmp/os01/hook.sh -pf /tmp/os01/dhc.pid -lf /tmp/os01/dhc.lease c0 2>&1 | grep -E 'DHCP(DISCOVER|OFFER|REQUEST|ACK)|bound' | sed 's/ via .*//' | cut -c1-90
+DHCPDISCOVER on c0 to 255.255.255.255 port 67 interval 3 (xid=0x7e5c8c4b)
+DHCPOFFER of 10.20.1.114 from 10.20.1.1
+DHCPREQUEST for 10.20.1.114 on c0 to 255.255.255.255 port 67 (xid=0x4b8c5c7e)
+DHCPACK of 10.20.1.114 from 10.20.1.1 (xid=0x7e5c8c4b)
+bound to 10.20.1.114 -- renewal in 20689 seconds.
+$ cat lease.txt | tr ' ' '\n' | sed 's/^/  /'
+  reason=BOUND
+  ip=10.20.1.114
+  mask=255.255.255.0
+  router=10.20.1.1
+  dns=10.20.1.1
+  domain=lab.example
+  lease=43200s
+$ ip -n osc -4 -br addr show c0 | awk '{print $1, $3}'
+c0@if17 10.20.1.114/24
+$ ip -n osc -4 -br addr show c0 | awk '{print $1, $3, $4}'
+c0@if17 10.20.1.114/24 10.20.1.200/24
+IPv6 (Rechnung, im Container nicht aktiv): Adresse der Dokumentation 2001:db8::1/64, Link-Local fe80::/10; Präfix und Host-Anteil:
+  Netz 2001:db8:10:1::/64 | Host-Anteil 37 | Adressen im /64: 18446744073709551616
+
+## 3. Routing und Gateways: Standardroute, Host-Route, Metrik, 'ip route get'
+$ ip -n osc route show | sed 's/ proto [a-z]*//'
+default via 10.20.1.1 dev c0 
+10.20.1.0/24 dev c0 scope link src 10.20.1.114 
+$ IN osc ip route get 10.20.2.10 | head -1
+10.20.2.10 via 10.20.1.1 dev c0 src 10.20.1.114 uid 0 
+$ ip -n osc route show | sed 's/ proto [a-z]*//'
+default via 10.20.1.1 dev c0 
+default via 10.20.1.1 dev c0 metric 200 
+10.20.1.0/24 dev c0 scope link src 10.20.1.114 
+10.20.2.10 via 10.20.1.1 dev c0 metric 10 
+Die genaueste Route gewinnt (/32 vor /24 vor default); bei gleicher Länge die kleinere Metrik.
+$ IN osc traceroute -n -w1 -q1 10.20.2.10 | tail -n +2
+ 1  10.20.1.1  0.059 ms
+ 2  10.20.9.2  0.020 ms
+ 3  10.20.2.10  0.020 ms
+$ IN osr sysctl net.ipv4.ip_forward | sed 's/^/Router osr: /'; IN osc sysctl net.ipv4.ip_forward | sed 's/^/Client osc: /'
+Router osr: net.ipv4.ip_forward = 1
+Client osc: net.ipv4.ip_forward = 0
+
+## 4. DNS und Namensauflösung: Reihenfolge, Suchdomäne, hosts-Datei, Cache, Fehler
+$ grep '^hosts:' /etc/nsswitch.conf
+hosts:          files dns
+$ CL getent hosts app
+10.20.2.10      app.lab.example
+$ CL dig +short app.lab.example
+10.20.2.10
+--- eingetragen: 10.20.2.99 app.lab.example in der hosts-Datei des Clients
+$ CL getent hosts app.lab.example
+10.20.2.99      app.lab.example
+$ CL dig +short app.lab.example
+10.20.2.10
+getent folgt der Reihenfolge in nsswitch.conf (files vor dns): die hosts-Datei gewinnt. dig fragt nur den DNS-Server und ignoriert die hosts-Datei.
+$ CL dig +noall +comments nichtda.lab.example | grep -o 'status: [A-Z]*'
+status: REFUSED
+$ CL dig +time=1 +tries=1 @10.20.1.99 app.lab.example 2>&1 | grep -E 'timed out|no servers' | head -1
+;; communications error to 10.20.1.99#53: timed out
+$ for i in 1 2; do CL dig app.lab.example | grep 'Query time'; done
+;; Query time: 0 msec
+;; Query time: 0 msec
+
+## 5. Host-Firewall: Standard 'verwerfen', erlaubte Dienste, DROP gegen REJECT
+$ IN oss ss -tlnH | awk '{print $4}' | sort
+0.0.0.0:8443
+10.20.2.10:2222
+10.20.2.10:8080
+$ IN osc nc -zv -w2 10.20.2.10 8080 2>&1 | tail -1
+Connection to 10.20.2.10 8080 port [tcp/http-alt] succeeded!
+$ IN osc nc -zv -w2 10.20.2.10 9999 2>&1 | tail -1
+nc: connect to 10.20.2.10 port 9999 (tcp) failed: Connection refused
+$ ( time IN osc nc -zv -w2 10.20.2.10 7777 ) 2>&1 | grep -E 'real|timed out|Connection' | tr '\n' ' '; echo
+nc: connect to 10.20.2.10 port 7777 (tcp) timed out: Operation now in progress real	0m2.006s 
+9999: Verbindung sofort abgelehnt (REJECT, Gegenstelle antwortet); 7777: keine Antwort bis zur Zeitgrenze (DROP). Ein Portscan sieht deshalb offene, abgelehnte und stille Ports unterscheidbar.
+$ IN oss nft list chain inet filter input | grep -E 'counter|dport' | sed 's/^ *//'
+		tcp dport { 2222, 8080, 8081, 8443 } accept
+		tcp dport 9999 counter packets 1 bytes 60 reject with tcp reset
+Windows (nicht ausgeführt): Windows-Firewall mit Profilen Domäne/Privat/Öffentlich; 'Get-NetFirewallRule', 'New-NetFirewallRule' (Fachwissen). Offene Ports typischer Dienste: SSH 22, RDP 3389, SMB 445, HTTP 80, HTTPS 443, NTP 123/UDP.
+
+## 6. Diagnosewerkzeuge: ping, traceroute, ss, Mitschnitt
+$ IN osc ping -c2 -W1 10.20.2.10 | grep -E 'transmitted|rtt'
+2 packets transmitted, 2 received, 0% packet loss, time 1021ms
+rtt min/avg/max/mdev = 0.049/0.067/0.085/0.018 ms
+$ tshark -r r0.pcap -Y 'dns || tcp.flags.syn==1 || http' -T fields -e frame.number -e ip.src -e ip.dst -e _ws.col.Protocol -e _ws.col.Info 2>/dev/null | cut -c1-110
+1	10.20.1.114	10.20.1.1	DNS	Standard query 0xb641 A app.lab.example OPT
+2	10.20.1.1	10.20.1.114	DNS	Standard query response 0xb641 A app.lab.example A 10.20.2.10 OPT
+3	10.20.1.114	10.20.2.10	TCP	44544 → 8080 [SYN] Seq=0 Win=64240 Len=0 MSS=1460 SACK_PERM TSval=2526940706 TS
+4	10.20.2.10	10.20.1.114	TCP	8080 → 44544 [SYN, ACK] Seq=0 Ack=1 Win=65160 Len=0 MSS=1460 SACK_PERM TSval=24
+6	10.20.1.114	10.20.2.10	HTTP	GET / HTTP/1.1 
+10	10.20.2.10	10.20.1.114	HTTP	HTTP/1.0 200 OK  (text/html)
+$ IN osc ip -s link show c0 | sed -n '3,6p' | cut -c1-70
+    RX:  bytes packets errors dropped  missed   mcast           
+          5157      43      0       0       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+          4517      53      0       0       0       0 
+
+## 7. Störung: MTU-Blackhole (Pfad-MTU 1400 in der Mitte, ICMP-Fehler gefiltert)
+$ IN osc ping -c1 -W1 -M do -s 1472 10.20.2.10 2>&1 | grep -E 'mtu|too long|transmitted' | head -2
+From 10.20.1.1 icmp_seq=1 Frag needed and DF set (mtu = 1400)
+1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms
+$ IN osc ping -c1 -W1 -M do -s 1372 10.20.2.10 2>&1 | grep -E 'transmitted'
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+$ IN osc curl -s -o /dev/null -m 4 -w 'ICMP-Fehler gefiltert: Ergebnis %{http_code}, Bytes %{size_download}, Zeit %{time_total} s\n' http://10.20.2.10:8081/srv.bin
+ICMP-Fehler gefiltert: Ergebnis 200, Bytes 0, Zeit 4.002027 s
+$ IN osc curl -s -o /dev/null -m 6 -w 'ICMP erlaubt:         Ergebnis %{http_code}, Bytes %{size_download}\n' http://10.20.2.10:8081/srv.bin
+ICMP erlaubt:         Ergebnis 200, Bytes 3072000
+Ohne die ICMP-Meldung 'Fragmentation needed' erfährt der Sender die Pfad-MTU nie; die kleinen Pakete (Handshake, Anfrage) gehen durch, die großen verschwinden.
+
+## 8. Störungen: TLS-Zertifikat, Paketverlust
+$ IN osc curl -sS -m 4 -o /dev/null https://10.20.2.10:8443/ 2>&1 | head -1 | cut -c1-110
+curl: (60) SSL certificate problem: self-signed certificate
+$ IN osc curl -sS -m 4 -o /dev/null --cacert cert.pem https://10.20.2.10:8443/ 2>&1 | head -1 | cut -c1-110
+curl: (60) SSL: no alternative certificate subject name matches target host name '10.20.2.10'
+$ IN osc curl -sS -m 4 -o /dev/null --cacert cert.pem --resolve app.lab.example:8443:10.20.2.10 https://app.lab.example:8443/ && echo 'Verbindung mit passendem Namen: ok'
+Verbindung mit passendem Namen: ok
+$ openssl verify -CAfile cert.pem cert.pem | tail -1; openssl verify -CAfile cert.pem -attime $(( $(date +%s) + 40*86400 )) cert.pem 2>&1 | grep -E 'error|expired|OK' | head -1
+cert.pem: OK
+error 10 at 0 depth lookup: certificate has expired
+$ IN osc ping -c 50 -i 0.05 -W1 -q 10.20.2.10 | grep -E 'packets transmitted'
+50 packets transmitted, 34 received, 32% packet loss, time 2745ms
+Eingestellt: jedes fünfte ICMP-Paket nach Zufall verwerfen, in beide Richtungen (Anfrage und Antwort). Erwartet: 1 - 0,8 x 0,8 = 36 %; gemessen siehe oben (Zufall, nur 50 Pakete).
+Eingrenzung in dieser Reihenfolge: Verbindung (ping IP) → Namensauflösung (dig, getent) → Port und Firewall (nc, ss) → Anwendung und Zertifikat (curl -v).
