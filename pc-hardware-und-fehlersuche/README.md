@@ -52,6 +52,7 @@ Kennwörter vergibt der Kursleiter. Sie stehen in keiner Übung und keiner Beisp
 - **Nicht bestätigt:** Menü- und Fenstertexte der deutschen Oberfläche, Adaptername im Gast, Verhalten von Umgebungsvariablen nach der Systemwiederherstellung, Secure-Boot-Verhalten mit der Vorlage *Microsoft Windows*, Eigenschaftsnamen in `Get-LabFirmware.ps1`, Dauer der Evaluation.
 - **Ohne geprüfte Quelle:** Hardware-Standards (PCIe, SATA, USB, ATX, UEFI, SMART, ESD), CompTIA-Fehlersuchmodell, BSOD-Stoppcodes.
 - Abweichungen von und Ergänzungen zum Lehrplan stehen in [lehrplan-hinweise.md](lehrplan-hinweise.md).
+- Seit dem 14.12.2026 hat jedes Modul die Abschnitte „Hintergrund“ und „Schritt für Schritt“ (nicht ausgeführt). Zusätzlich: [werkzeuge-einrichten.md](werkzeuge-einrichten.md), [befehle-nicht-bestaetigt.md](befehle-nicht-bestaetigt.md), [lehrplan-korrekturen.md](lehrplan-korrekturen.md).
 
 ## Sicherheit
 
