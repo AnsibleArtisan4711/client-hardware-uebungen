@@ -5,7 +5,7 @@ Lernskript zur Vorbereitung auf die Einstiegszertifizierung von CompTIA, die lau
 ## Wichtig: Was dieses Repository (noch) ist
 
 - Es enthält das **Skript als Markdown**, ein Kapitel pro Modul (`skript.md`), dazu [Einleitung](docs/skript-einleitung.md) und [Quellenverzeichnis](docs/skript-quellenverzeichnis.md) im Ordner `docs`.
-- Eine eigenständige Übungsreihe mit Aufgaben, Lösungen und Beispieldateien je Modul ist **noch nicht** Teil des Repositories.
+- Je Modul gibt es eine Übung mit Schritt-für-Schritt-Anleitung (`uebung.md`), dazu [Labor und Werkzeuge einrichten](werkzeuge-einrichten.md), [nicht bestätigte Befehle](befehle-nicht-bestaetigt.md) und [Anmerkungen zum Lehrplan](lehrplan-korrekturen.md). Die Übungen sind Programmieraufgaben zum Lernstoff und enthalten **keine Prüfungsfragen**. Eigenständige Beispieldateien und Testskripte außerhalb der Übungstexte gibt es nicht.
 - Laut Skript wurden die Python-Beispiele bei der Erstellung ausgeführt und die gezeigten Ausgaben stammen daraus; Windows- und PowerShell-Befehle wurden nicht ausgeführt. Für dieses Repository wurden die Listings **nicht erneut ausgeführt**.
 - Inhalt und Beispiele beruhen auf dem Lehrplan und auf fachlicher Recherche. Prüfungsdetails, Produktnamen und Versionen ändern sich; maßgeblich sind die aktuellen Prüfungsziele (Exam Objectives) von CompTIA.
 - Hinweise zu Datenschutz und anderen rechtlichen Themen sind fachliche Orientierung und keine Rechtsberatung.
