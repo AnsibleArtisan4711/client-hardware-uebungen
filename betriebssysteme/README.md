@@ -27,6 +27,12 @@ Windows-11-Client-VM und Windows-Server-VM auf einem privaten Hyper-V-Switch ohn
 
 Summe 79,5 Stunden.
 
+## Weitere Dateien
+
+- [werkzeuge-einrichten.md](werkzeuge-einrichten.md): Labor und Werkzeuge.
+- [befehle-nicht-bestaetigt.md](befehle-nicht-bestaetigt.md) und [lehrplan-korrekturen.md](lehrplan-korrekturen.md).
+- Seit dem 14.12.2026 hat jedes Modul „Hintergrund“ und „Schritt für Schritt“.
+
 ## Aufbau eines Moduls
 
 Ordner `NN-kurzname/` mit `README.md`, der Übung `NN.1-….md` (Lernziele, Voraussetzungen, Grundbegriffe, Aufgaben, Hinweise, Kontrollfragen, einklappbare Musterlösung, Erweiterungen, Quellen), den Skripten und Beispieldaten des Moduls und einem Ordner `beispiele/` mit den echten Ausgaben der Läufe. Die Skripte der Module liegen im jeweiligen Modulordner und binden `../lab.sh` ein. Benötigt: Bash, GCC, strace, QEMU (qemu-system-x86), OVMF, GRUB (grub-efi-amd64-bin), BusyBox (busybox-static), mtools, gdisk, nasm, e2fsprogs, xfsprogs, btrfs-progs, ntfs-3g, cloud-init, dnsmasq, apt-utils, gnupg, openssh-server, iproute2, tshark/tcpdump, rsyslog, logrotate, AIDE, cryptsetup, ACL-Werkzeuge, ansible-core, shellcheck, git, rsync, sqlite3, Python 3 (siehe `befehle-nicht-bestaetigt.md`). Nur im Testlabor ausführen. Windows, PowerShell und Hyper-V sind Marken der Microsoft Corporation; dieses Dokument steht in keiner Verbindung zu Microsoft.
